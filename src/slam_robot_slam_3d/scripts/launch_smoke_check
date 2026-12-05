@@ -151,20 +151,27 @@ def log_contains_fatal(log_path):
     )
 
 
-def stop_process_group(process):
-    """Stop a launch and every child it started without leaving a simulator behind."""
-    if process.poll() is not None:
-        return
-    os.killpg(process.pid, signal.SIGINT)
-    try:
-        process.wait(timeout=15.0)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGTERM)
+def stop_process_group(process, group):
+    """Wait for the entire session group even if its launch leader has exited."""
+    for signum, settle in (
+        (signal.SIGINT, 15.0), (signal.SIGTERM, 10.0), (signal.SIGKILL, 5.0),
+    ):
         try:
-            process.wait(timeout=10.0)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=5.0)
+            os.killpg(group, signum)
+        except ProcessLookupError:
+            process.poll()
+            return
+        deadline = time.monotonic() + settle
+        while True:
+            process.poll()
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+    raise RuntimeError(f"process group {group} still exists after SIGKILL")
 
 
 def run_profile(profile, startup_timeout, hold_time):
@@ -181,6 +188,7 @@ def run_profile(profile, startup_timeout, hold_time):
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            group = process.pid
             try:
                 startup_deadline = time.monotonic() + startup_timeout
                 hold_deadline = None
@@ -208,7 +216,7 @@ def run_profile(profile, startup_timeout, hold_time):
                     + ", ".join(sorted(missing))
                 )
             finally:
-                stop_process_group(process)
+                stop_process_group(process, group)
 
 
 def parse_arguments(argv):

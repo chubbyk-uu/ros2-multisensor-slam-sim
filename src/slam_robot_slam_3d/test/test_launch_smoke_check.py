@@ -2,6 +2,7 @@ from importlib.machinery import SourceFileLoader
 import importlib.util
 from pathlib import Path
 import sys
+from unittest.mock import Mock
 
 from launch.actions import DeclareLaunchArgument
 
@@ -12,6 +13,18 @@ SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[LOADER.name] = MODULE
 LOADER.exec_module(MODULE)
+
+
+def test_cleanup_signals_group_after_launch_leader_exits(monkeypatch):
+    process = Mock()
+    process.poll.return_value = 1
+    kill_group = Mock(side_effect=[None, ProcessLookupError()])
+    monkeypatch.setattr(MODULE.os, "killpg", kill_group)
+
+    MODULE.stop_process_group(process, 123)
+
+    assert kill_group.call_args_list[0].args == (123, MODULE.signal.SIGINT)
+    assert kill_group.call_args_list[1].args == (123, 0)
 
 
 def test_all_composite_launches_have_a_distinct_smoke_profile():

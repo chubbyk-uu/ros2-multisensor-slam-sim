@@ -1,0 +1,2 @@
+# Unified diffs prefix upstream tab-indented context with a space.
+tools/rtabmap-wallrate.patch whitespace=-space-before-tab

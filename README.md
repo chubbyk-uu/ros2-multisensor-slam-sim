@@ -110,11 +110,16 @@ colcon test && colcon test-result --all   # gtest、pytest 与静态检查
 
 ## 后续可选改进
 
+WSL2 上的 RTAB-Map TF 停更可通过单调时钟补丁修复。组合导航在
+`structured_loop_3d` 的净空、绕行和碰撞监视器判据仍待复测通过。
+[修复安装](docs/getting-started.md#wsl2-下-rtab-map-的-tf-时钟修复) ·
+[复测记录](docs/acceptance.md#rtab-map-rgb-d-在线基线)
+
 以下项目是 `v1.0.0` 已知且接受的能力边界，不影响当前验收结论；若继续维护，可按
 实际使用需求逐项推进：
 
 - [ ] 为自研 3D `localization` 增加任意初始位置的全局重定位；当前只支持从快照
-  末端位姿附近恢复，详见[自研 3D 快照定位](src/slam_robot_slam_3d/README.md#从末端位姿继续建图)。
+  末端位姿附近恢复，详见[自研 3D 快照定位](src/slam_robot_slam_3d/README.md#自研-scan-to-local-map-前端)。
 - [ ] 为自研 2D SLAM 序列化关键帧、约束和位姿图，使其能够恢复后继续建图；当前
   只保存供 AMCL/Nav2 使用的 YAML/PGM，详见[自研 2D 地图保存](docs/2d-workflows.md#保存自研地图并交给-nav2)。
 - [ ] 为超出单次 LiDAR 视野的临时封路增加持久语义，例如 Nav2 keepout filter；

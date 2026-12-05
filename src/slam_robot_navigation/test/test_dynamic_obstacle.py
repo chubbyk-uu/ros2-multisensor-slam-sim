@@ -7,9 +7,10 @@ import pytest
 from slam_robot_navigation.dynamic_obstacle import (
     DynamicObstacleCriteria,
     DynamicObstacleObservation,
-    NominalRouteDetour,
     evaluate,
     failed_checks,
+    NominalRouteDetour,
+    point_in_target_frame,
 )
 
 
@@ -47,6 +48,9 @@ def test_a_safe_observed_detour_passes():
         ("local_costmap_observed", False, "local_costmap_observed"),
         ("global_costmap_latency", 3.0, "global_costmap_latency"),
         ("local_costmap_latency", 1.0, "local_costmap_latency"),
+        ("global_costmap_latency", -0.1, "global_costmap_latency"),
+        ("local_costmap_latency", -0.1, "local_costmap_latency"),
+        ("minimum_obstacle_clearance", math.inf, "kept_clearance"),
         ("minimum_obstacle_clearance", 0.05, "kept_clearance"),
         ("maximum_path_deviation", 0.10, "detour_observed"),
         ("obstacle_on_nominal_route", False, "detour_observed"),
@@ -120,3 +124,9 @@ def test_shifted_obstacle_cannot_supply_detour_evidence():
 
     assert not monitor.obstacle_on_nominal_route
     assert monitor.crossed_obstacle_station
+
+
+def test_obstacle_projection_accounts_for_translation_and_rotation():
+    assert point_in_target_frame(
+        (4.0, 2.0), (3.0, 2.0, 0.0), (10.0, 5.0, math.pi / 2.0)
+    ) == pytest.approx((10.0, 6.0))

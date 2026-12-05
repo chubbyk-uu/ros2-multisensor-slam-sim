@@ -62,6 +62,29 @@ source install/setup.bash
 
 构建目录 `build/`、`install/` 和 `log/` 都是生成内容，不应手工修改。
 
+### WSL2 下 RTAB-Map 的 TF 时钟修复
+
+WSL2 系统时钟回拨会暂停 RTAB-Map ROS 0.23.13 的 `map -> odom` 发布线程，
+导致 Nav2 查询 TF 失败。使用 RTAB-Map 导航时，可构建独立的 ROS 2 overlay。
+它将发布线程改为按单调时钟等待，TF 时间戳继续使用节点的 ROS 时钟。
+脚本只编译与 Jazzy 二进制包版本对应的 `rtabmap_slam` ROS 封装，并复用已安装的
+RTAB-Map 库及 ROS 依赖。
+
+```bash
+cd "$SLAM_WS"
+rtabmap_overlay="${XDG_DATA_HOME:-$HOME/.local/share}/slam-rtabmap-wallrate"
+bash tools/build_rtabmap_wallrate_overlay.sh "$rtabmap_overlay"
+
+# 在每个需要使用修复版的终端按此顺序加载
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source "$rtabmap_overlay/install/local_setup.bash"
+ros2 pkg prefix rtabmap_slam
+```
+
+最后一条命令应指向 overlay 的 `install/rtabmap_slam`。在新终端只加载前两个
+setup 文件即可使用系统安装的 RTAB-Map。
+
 ## 首次检查
 
 查看机器人模型：

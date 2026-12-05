@@ -49,17 +49,17 @@ def prepare_output_files(context):
 def finish_after_driver(event, context, checker):
     del context
     if event.returncode != 0:
-        return [
-            EmitEvent(
-                event=Shutdown(
-                    reason=(
-                        "online RGB-D route regression failed with exit code "
-                        f"{event.returncode}"
-                    )
-                )
-            )
-        ]
+        raise RuntimeError(
+            f"online RGB-D route failed with exit code {event.returncode}"
+        )
     return [TimerAction(period=5.0, actions=[checker])]
+
+
+def finish_after_checker(event, _context):
+    """Make a failed verdict visible in the launch exit status."""
+    if event.returncode != 0:
+        raise RuntimeError(f"online RGB-D checker exited with code {event.returncode}")
+    return [EmitEvent(event=Shutdown(reason="online RGB-D verdict passed"))]
 
 
 def generate_launch_description():
@@ -212,13 +212,7 @@ def generate_launch_description():
             RegisterEventHandler(
                 OnProcessExit(
                     target_action=checker,
-                    on_exit=[
-                        EmitEvent(
-                            event=Shutdown(
-                                reason="RTAB-Map RGB-D online verdict completed"
-                            )
-                        )
-                    ],
+                    on_exit=finish_after_checker,
                 )
             ),
         ]

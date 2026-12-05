@@ -7,6 +7,7 @@ that is what these criteria exist to catch.
 
 import importlib.util
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,6 +18,26 @@ from slam_robot_navigation.blocked_road import (
     evaluate,
     failed_checks,
 )
+
+
+def test_navigation_watchdog_expires_when_server_disappears(monkeypatch):
+    path = Path(__file__).parents[1] / "scripts" / "navigation_regression.py"
+    spec = importlib.util.spec_from_file_location("nav_regression", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    regression = module.NavigationRegression.__new__(module.NavigationRegression)
+    regression.navigator = Mock()
+    regression.nav_missing_since = None
+    ready = regression.navigator.nav_to_pose_client.server_is_ready
+    ready.side_effect = [False, True, False, False]
+    monotonic = Mock(side_effect=[1.0, 2.0, 3.0, 5.0, 10.0])
+    monkeypatch.setattr(module.time, "monotonic", monotonic)
+
+    assert regression.navigation_watchdog(10.0, 2.0) is None
+    assert regression.navigation_watchdog(10.0, 2.0) is None
+    assert regression.navigation_watchdog(10.0, 2.0) is None
+    assert regression.navigation_watchdog(10.0, 2.0) == "NAV2_RUNTIME_LOST"
+    assert regression.navigation_watchdog(10.0, 2.0) == "WALL_WATCHDOG_TIMEOUT"
 
 
 def observation(**overrides):

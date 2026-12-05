@@ -55,7 +55,10 @@ def finish_regression(event, _context):
 
 def generate_launch_description():
     world = PathJoinSubstitution(
-        [FindPackageShare("slam_robot_gazebo"), "worlds", "slam_world.sdf"]
+        [
+            FindPackageShare("slam_robot_gazebo"), "worlds",
+            LaunchConfiguration("world_file"),
+        ]
     )
     default_dds_profile = PathJoinSubstitution(
         [FindPackageShare("slam_robot_gazebo"), "config", "fastdds_rgbd.xml"]
@@ -100,6 +103,8 @@ def generate_launch_description():
             # RGB-D is directional. Expand known free space incrementally,
             # then apply the unchanged, already verified obstacle geometry.
             "--pre-map-dynamic-route",
+            "--obstacle-offset-y", LaunchConfiguration("obstacle_offset_y"),
+            "--dynamic-world-file", LaunchConfiguration("world_file"),
         ],
     )
 
@@ -111,6 +116,11 @@ def generate_launch_description():
                 description="Start dependencies without driving the robot.",
             ),
             DeclareLaunchArgument("gui", default_value="false"),
+            DeclareLaunchArgument(
+                "world_file", default_value="slam_world.sdf",
+                choices=["structured_loop_3d.sdf", "slam_world.sdf"],
+            ),
+            DeclareLaunchArgument("obstacle_offset_y", default_value="0.0"),
             DeclareLaunchArgument("rviz", default_value="false"),
             DeclareLaunchArgument("timeout", default_value="300.0"),
             DeclareLaunchArgument(

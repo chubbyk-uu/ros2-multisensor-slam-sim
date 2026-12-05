@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+from collections import deque
 import math
 import sys
 import time
@@ -14,6 +15,8 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
 from rclpy.utilities import remove_ros_args
 from ros_gz_interfaces.msg import Entity
 from ros_gz_interfaces.srv import DeleteEntity, SpawnEntity
@@ -30,7 +33,9 @@ from slam_robot_navigation.dynamic_obstacle import (
     evaluate as evaluate_dynamic_obstacle,
     failed_checks as failed_dynamic_checks,
     NominalRouteDetour,
+    point_in_target_frame,
 )
+from tf2_ros import Buffer, TransformException, TransformListener
 
 
 DEFAULT_ROUTE = (
@@ -46,6 +51,15 @@ DEFAULT_ROUTE = (
 )
 
 DYNAMIC_GOAL = (-4.0, -1.0, math.pi)
+STRUCTURED_DYNAMIC_GOAL = (6.0, 0.0, 0.0)
+
+
+def planar_yaw(q):
+    """Return the yaw of a planar transform or grid origin."""
+    return math.atan2(
+        2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+    )
+
 
 # The blocked-road scenario runs in blocked_road_world, whose north-east
 # alcove has exactly one 1.1 m doorway; its other three sides are walls the
@@ -159,6 +173,7 @@ class NavigationRegression:
         localization_mode="amcl",
         seal_offset_x=0.0,
         obstacle_offset_y=0.0,
+        structured_dynamic_route=False,
     ):
         self.navigator = navigator
         # The Gazebo entity services are namespaced by world, and the
@@ -173,6 +188,13 @@ class NavigationRegression:
         self.latest_navigation_pose = None
         self.dynamic_obstacle_x = DYNAMIC_OBSTACLE_X
         self.dynamic_obstacle_y = DYNAMIC_OBSTACLE_Y + obstacle_offset_y
+        self.dynamic_goal = DYNAMIC_GOAL
+        self.dynamic_station = -0.25
+        if structured_dynamic_route:
+            self.dynamic_goal = STRUCTURED_DYNAMIC_GOAL
+            self.dynamic_station = 2.25
+            self.dynamic_obstacle_x = 3.40
+            self.dynamic_obstacle_y = 0.35 + obstacle_offset_y
         self.collision_actions = 0
         self.last_collision_action = CollisionMonitorState.DO_NOTHING
         self.obstacle_spawned = False
@@ -184,6 +206,10 @@ class NavigationRegression:
         self.minimum_obstacle_distance = math.inf
         self.maximum_path_deviation = 0.0
         self.detour_monitor = None
+        self.truth_poses = deque(maxlen=150)
+        self.pending_costmaps = deque(maxlen=16)
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self.navigator)
         self.blockage_spawned = False
         # The widest gap the costmap still shows across either doorway, and
         # the best (narrowest) value seen: the obstacle layer can clear cells
@@ -235,6 +261,10 @@ class NavigationRegression:
             self._odometry_callback,
             10,
         )
+        self.navigator.create_subscription(
+            Odometry, "/ground_truth/odom", self._truth_callback,
+            qos_profile_sensor_data,
+        )
 
     def _amcl_pose_callback(self, message):
         self.latest_amcl_pose = message.pose.pose
@@ -247,11 +277,17 @@ class NavigationRegression:
             self.collision_actions += 1
         self.last_collision_action = message.action_type
 
-    def _costmap_contains_obstacle(self, message):
+    def _costmap_contains_obstacle(self, message, obstacle):
         resolution = message.info.resolution
         origin = message.info.origin.position
-        cell_x = round((self.dynamic_obstacle_x - origin.x) / resolution)
-        cell_y = round((self.dynamic_obstacle_y - origin.y) / resolution)
+        if not math.isfinite(resolution) or resolution <= 0.0:
+            return False
+        x, y = point_in_target_frame(
+            obstacle, (origin.x, origin.y, planar_yaw(message.info.origin.orientation)),
+            (0.0, 0.0, 0.0),
+        )
+        cell_x = math.floor(x / resolution)
+        cell_y = math.floor(y / resolution)
         radius_cells = max(1, round(0.20 / resolution))
         values = []
         for y in range(cell_y - radius_cells, cell_y + radius_cells + 1):
@@ -275,38 +311,75 @@ class NavigationRegression:
             self.narrowest_doorway_gap = min(
                 self.narrowest_doorway_gap, self.widest_doorway_gap
             )
-        if (
-            self.obstacle_spawned
-            and not self.global_costmap_observed
-            and self._costmap_contains_obstacle(message)
-        ):
-            self.global_costmap_observed = True
-            self.global_costmap_latency = (
-                self._message_time_seconds(message)
-                - self.obstacle_spawn_simulation_time
-            )
-            print(
-                "  global costmap marked the spawned obstacle as lethal "
-                f"after {self.global_costmap_latency:.3f} sim s",
-                flush=True,
-            )
+        self._queue_dynamic_costmap("global", message)
 
     def _local_costmap_callback(self, message):
+        self._queue_dynamic_costmap("local", message)
+
+    def _queue_dynamic_costmap(self, layer, message):
         if (
             self.obstacle_spawned
-            and not self.local_costmap_observed
-            and self._costmap_contains_obstacle(message)
+            and self._message_time_seconds(message) >= self.obstacle_spawn_simulation_time
+            and not getattr(self, f"{layer}_costmap_observed")
         ):
-            self.local_costmap_observed = True
-            self.local_costmap_latency = (
-                self._message_time_seconds(message)
-                - self.obstacle_spawn_simulation_time
+            self.pending_costmaps.append((layer, message))
+
+    def _truth_callback(self, message):
+        if message.header.frame_id != "world":
+            return
+        pose = message.pose.pose
+        stamp = self._message_time_seconds(message)
+        truth = (pose.position.x, pose.position.y, planar_yaw(pose.orientation))
+        if not all(map(math.isfinite, truth)):
+            return
+        self.truth_poses.append((stamp, truth))
+        if self.obstacle_spawned and stamp >= self.obstacle_spawn_simulation_time:
+            self.minimum_obstacle_distance = min(
+                self.minimum_obstacle_distance,
+                math.hypot(truth[0] - self.dynamic_obstacle_x,
+                           truth[1] - self.dynamic_obstacle_y),
             )
-            print(
-                "  local costmap marked the spawned obstacle as lethal "
-                f"after {self.local_costmap_latency:.3f} sim s",
-                flush=True,
+            if self.detour_monitor is not None:
+                self.detour_monitor.observe(truth[:2])
+                self.maximum_path_deviation = self.detour_monitor.maximum_local_deviation
+
+    def score_dynamic_costmaps(self):
+        """Score obstacle cells in each grid frame at its publication stamp."""
+        if not self.truth_poses:
+            return
+        for _ in range(len(self.pending_costmaps)):
+            layer, message = self.pending_costmaps.popleft()
+            if getattr(self, f"{layer}_costmap_observed"):
+                continue
+            stamp = self._message_time_seconds(message)
+            if stamp > self.truth_poses[-1][0] and self.simulation_time() - stamp <= 1.0:
+                self.pending_costmaps.append((layer, message))
+                continue
+            truth_stamp, truth = min(
+                self.truth_poses, key=lambda sample: abs(sample[0] - stamp)
             )
+            if abs(truth_stamp - stamp) > 0.05:
+                continue
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    message.header.frame_id, "base_footprint",
+                    Time.from_msg(message.header.stamp),
+                ).transform
+            except TransformException:
+                if self.simulation_time() - stamp <= 1.0:
+                    self.pending_costmaps.append((layer, message))
+                continue
+            obstacle = point_in_target_frame(
+                (self.dynamic_obstacle_x, self.dynamic_obstacle_y), truth,
+                (transform.translation.x, transform.translation.y,
+                 planar_yaw(transform.rotation)),
+            )
+            if self._costmap_contains_obstacle(message, obstacle):
+                latency = stamp - self.obstacle_spawn_simulation_time
+                setattr(self, f"{layer}_costmap_observed", True)
+                setattr(self, f"{layer}_costmap_latency", latency)
+                print(f"  {layer} costmap marked the obstacle after {latency:.3f} sim s",
+                      flush=True)
 
     def _odometry_callback(self, message):
         linear = message.twist.twist.linear
@@ -418,7 +491,9 @@ class NavigationRegression:
 
     def start_navigation_goal(self, pose, response_timeout):
         """Start NavigateToPose without BasicNavigator's unbounded waits."""
+        deadline = time.monotonic() + response_timeout
         client = self.navigator.nav_to_pose_client
+        self.navigator.feedback = None
         if not client.wait_for_server(timeout_sec=response_timeout):
             return False, "NAV2_GOAL_RESPONSE_TIMEOUT"
         request = NavigateToPose.Goal()
@@ -427,13 +502,13 @@ class NavigationRegression:
             request, self.navigator._feedbackCallback
         )
         rclpy.spin_until_future_complete(
-            self.navigator, send, timeout_sec=response_timeout
+            self.navigator, send, timeout_sec=max(0.0, deadline - time.monotonic())
         )
         if not send.done() or send.result() is None:
             return False, "NAV2_GOAL_RESPONSE_TIMEOUT"
         self.navigator.goal_handle = send.result()
         if not self.navigator.goal_handle.accepted:
-            return False, "NAV2_GOAL_RESPONSE_TIMEOUT"
+            return False, "NAV2_GOAL_REJECTED"
         self.navigator.result_future = (
             self.navigator.goal_handle.get_result_async()
         )
@@ -498,11 +573,24 @@ class NavigationRegression:
                     return False
         return True
 
-    def run(self, route, timeout):
+    def navigation_watchdog(self, wall_deadline, dependency_grace):
+        """Return a terminal dependency failure after its wall-clock budget."""
+        now = time.monotonic()
+        if now >= wall_deadline:
+            return "WALL_WATCHDOG_TIMEOUT"
+        if self.navigator.nav_to_pose_client.server_is_ready():
+            self.nav_missing_since = None
+        elif self.nav_missing_since is None:
+            self.nav_missing_since = now
+        elif now - self.nav_missing_since >= dependency_grace:
+            return "NAV2_RUNTIME_LOST"
+        return None
+
+    def run(self, route, timeout, wall_watchdog_timeout, dependency_grace):
         poses = [self.make_pose(*waypoint) for waypoint in route]
         goal = poses[-1].pose
         start_simulation_time = self.simulation_time()
-        start_wall_time = time.monotonic()
+        wall_deadline = time.monotonic() + wall_watchdog_timeout
         max_recoveries = 0
         last_distance = math.nan
 
@@ -515,9 +603,15 @@ class NavigationRegression:
                 f"{pose.pose.position.y:.2f})",
                 flush=True,
             )
-            if not self.navigator.goToPose(pose):
+            self.nav_missing_since = None
+            response_budget = min(dependency_grace, wall_deadline - time.monotonic())
+            started, failure = (
+                self.start_navigation_goal(pose, response_budget)
+                if response_budget > 0.0 else (False, "WALL_WATCHDOG_TIMEOUT")
+            )
+            if not started:
                 return {
-                    "result": "REJECTED",
+                    "result": failure,
                     "elapsed": self.simulation_time()
                     - start_simulation_time,
                     "remaining": last_distance,
@@ -550,20 +644,11 @@ class NavigationRegression:
                         )
                         last_report_time = now
 
-                if simulation_elapsed > timeout:
-                    self.navigator.cancelTask()
+                failure = self.navigation_watchdog(wall_deadline, dependency_grace)
+                if failure or simulation_elapsed > timeout:
+                    self.cancel_navigation()
                     return {
-                        "result": "TIMEOUT",
-                        "elapsed": simulation_elapsed,
-                        "remaining": last_distance,
-                        "recoveries": max_recoveries,
-                        "goal_error": math.nan,
-                        "failed_waypoint": index,
-                    }
-                if now - start_wall_time > max(timeout * 5.0, timeout + 120.0):
-                    self.navigator.cancelTask()
-                    return {
-                        "result": "WALL_WATCHDOG_TIMEOUT",
+                        "result": failure or "TIMEOUT",
                         "elapsed": simulation_elapsed,
                         "remaining": last_distance,
                         "recoveries": max_recoveries,
@@ -846,7 +931,10 @@ class NavigationRegression:
             "elapsed": self.simulation_time() - start_simulation_time,
         }, None
 
-    def run_dynamic_obstacle(self, timeout, minimum_path_deviation):
+    def run_dynamic_obstacle(
+        self, timeout, minimum_path_deviation, wall_watchdog_timeout,
+        dependency_grace,
+    ):
         if not self.wait_for_gazebo_services():
             return {
                 "result": "GAZEBO_SERVICES_UNAVAILABLE",
@@ -858,9 +946,11 @@ class NavigationRegression:
 
         # Remove an entity left behind by an interrupted previous test.
         self.delete_obstacle()
-        goal_pose = self.make_pose(*DYNAMIC_GOAL)
+        goal_pose = self.make_pose(*self.dynamic_goal)
         start_simulation_time = self.simulation_time()
         start_wall_time = time.monotonic()
+        wall_deadline = start_wall_time + wall_watchdog_timeout
+        self.nav_missing_since = None
         last_report_time = start_wall_time - 5.0
         max_recoveries = 0
         last_distance = math.nan
@@ -871,9 +961,12 @@ class NavigationRegression:
             f"{goal_pose.pose.position.y:.2f})",
             flush=True,
         )
-        if not self.navigator.goToPose(goal_pose):
+        started, failure = self.start_navigation_goal(
+            goal_pose, min(dependency_grace, wall_watchdog_timeout)
+        )
+        if not started:
             return {
-                "result": "REJECTED",
+                "result": failure,
                 "elapsed": 0.0,
                 "remaining": last_distance,
                 "recoveries": max_recoveries,
@@ -881,6 +974,7 @@ class NavigationRegression:
             }
 
         while not self.navigator.isTaskComplete():
+            self.score_dynamic_costmaps()
             now = time.monotonic()
             simulation_elapsed = (
                 self.simulation_time() - start_simulation_time
@@ -889,10 +983,12 @@ class NavigationRegression:
             if feedback is not None:
                 self.latest_navigation_pose = feedback.current_pose.pose
                 position = feedback.current_pose.pose.position
-                if self.detour_monitor is None:
+                if self.detour_monitor is None and self.truth_poses:
+                    # Both scenarios start with the world and map origins
+                    # aligned. The route and obstacle describe world geometry.
                     self.detour_monitor = NominalRouteDetour(
-                        (position.x, position.y),
-                        DYNAMIC_GOAL[:2],
+                        self.truth_poses[-1][1][:2],
+                        self.dynamic_goal[:2],
                         (self.dynamic_obstacle_x, self.dynamic_obstacle_y),
                         minimum_path_deviation,
                     )
@@ -902,9 +998,13 @@ class NavigationRegression:
                 )
                 last_distance = feedback.distance_remaining
 
-                if not self.obstacle_spawned and position.x <= -0.25:
+                passed_station = (
+                    position.x <= self.dynamic_station
+                    if self.dynamic_station < 0.0 else position.x >= self.dynamic_station
+                )
+                if not self.obstacle_spawned and passed_station:
                     if not self.spawn_obstacle():
-                        self.navigator.cancelTask()
+                        self.cancel_navigation()
                         return {
                             "result": "SPAWN_FAILED",
                             "elapsed": simulation_elapsed,
@@ -919,20 +1019,6 @@ class NavigationRegression:
                         flush=True,
                     )
 
-                if self.obstacle_spawned:
-                    obstacle_distance = math.hypot(
-                        position.x - self.dynamic_obstacle_x,
-                        position.y - self.dynamic_obstacle_y,
-                    )
-                    self.minimum_obstacle_distance = min(
-                        self.minimum_obstacle_distance,
-                        obstacle_distance,
-                    )
-                    self.detour_monitor.observe((position.x, position.y))
-                    self.maximum_path_deviation = (
-                        self.detour_monitor.maximum_local_deviation
-                    )
-
                 if now - last_report_time >= 5.0:
                     print(
                         "  progress: "
@@ -944,19 +1030,11 @@ class NavigationRegression:
                     )
                     last_report_time = now
 
-            if simulation_elapsed > timeout:
-                self.navigator.cancelTask()
+            failure = self.navigation_watchdog(wall_deadline, dependency_grace)
+            if failure or simulation_elapsed > timeout:
+                self.cancel_navigation()
                 return {
-                    "result": "TIMEOUT",
-                    "elapsed": simulation_elapsed,
-                    "remaining": last_distance,
-                    "recoveries": max_recoveries,
-                    "goal_error": math.nan,
-                }
-            if now - start_wall_time > max(timeout * 5.0, timeout + 120.0):
-                self.navigator.cancelTask()
-                return {
-                    "result": "WALL_WATCHDOG_TIMEOUT",
+                    "result": failure or "TIMEOUT",
                     "elapsed": simulation_elapsed,
                     "remaining": last_distance,
                     "recoveries": max_recoveries,
@@ -971,6 +1049,7 @@ class NavigationRegression:
             TaskResult.FAILED: "FAILED",
         }.get(task_result, "UNKNOWN")
         rclpy.spin_once(self.navigator, timeout_sec=0.2)
+        self.score_dynamic_costmaps()
         goal_error = math.nan
         final_pose = self.latest_amcl_pose or self.latest_navigation_pose
         if final_pose is not None:
@@ -1010,6 +1089,11 @@ class NavigationRegression:
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description="Run the project's Nav2 navigation regression scenarios."
+    )
+    parser.add_argument(
+        "--dynamic-world-file", default="slam_world.sdf",
+        choices=("slam_world.sdf", "structured_loop_3d.sdf"),
+        help="Select the route matching the dynamic-obstacle test world.",
     )
     parser.add_argument(
         "--scenario",
@@ -1143,7 +1227,7 @@ def parse_arguments(argv=None):
         type=float,
         default=300.0,
         help=(
-            "Steady-clock timeout for a blocked-road run, so a frozen /clock "
+            "Steady-clock timeout for each navigation phase, so a frozen /clock "
             "cannot hang the regression (default: 300)."
         ),
     )
@@ -1207,6 +1291,14 @@ def parse_arguments(argv=None):
     return parser.parse_args(remove_ros_args(raw_arguments)[1:])
 
 
+def report_dependency_failure(result):
+    """Use the same verdict for equivalent failures across scenarios."""
+    if result in DEPENDENCY_FAILURES:
+        print(f"summary: result={result} failure_class=dependency_lost", flush=True)
+        print("VERDICT INFRA_UNSTABLE", flush=True)
+        raise SystemExit(2)
+
+
 def main():
     args = parse_arguments()
     minimum_path_deviation = args.minimum_path_deviation
@@ -1240,12 +1332,14 @@ def main():
             if args.scenario == "blocked-road"
             else "slam_world"
         )
+    structured_dynamic_route = args.dynamic_world_file == "structured_loop_3d.sdf"
     regression = NavigationRegression(
         navigator,
         world_name,
         localization_mode=args.localization_mode,
         seal_offset_x=args.seal_offset_x,
         obstacle_offset_y=args.obstacle_offset_y,
+        structured_dynamic_route=structured_dynamic_route,
     )
 
     try:
@@ -1265,7 +1359,11 @@ def main():
             raise SystemExit(2)
         if args.scenario == "multi-goal":
             print(f"sending {len(DEFAULT_ROUTE)} navigation poses", flush=True)
-            result = regression.run(DEFAULT_ROUTE, args.timeout)
+            result = regression.run(
+                DEFAULT_ROUTE, args.timeout, args.wall_watchdog_timeout,
+                args.dependency_grace,
+            )
+            report_dependency_failure(result["result"])
             print(
                 "summary: "
                 f"result={result['result']} "
@@ -1352,13 +1450,17 @@ def main():
                     flush=True,
                 )
                 mapping_turn = regression.run(
-                    (
+                    ((4.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+                    if structured_dynamic_route else (
                         (0.0, 0.0, math.pi),
                         (-2.0, -0.5, math.pi),
                         (0.0, 0.0, 0.0),
                     ),
                     min(args.timeout, 120.0),
+                    args.wall_watchdog_timeout,
+                    args.dependency_grace,
                 )
+                report_dependency_failure(mapping_turn["result"])
                 if mapping_turn["result"] != "SUCCEEDED":
                     print(
                         "summary: result=INITIAL_MAPPING_ROUTE_"
@@ -1369,8 +1471,10 @@ def main():
                     raise SystemExit(1)
             print("starting dynamic-obstacle scenario", flush=True)
             result = regression.run_dynamic_obstacle(
-                args.timeout, minimum_path_deviation
+                args.timeout, minimum_path_deviation, args.wall_watchdog_timeout,
+                args.dependency_grace,
             )
+            report_dependency_failure(result["result"])
             minimum_clearance = (
                 regression.minimum_obstacle_distance
                 - args.robot_circumscribed_radius

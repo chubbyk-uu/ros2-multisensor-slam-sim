@@ -1,0 +1,12 @@
+diff --git a/rtabmap_slam/src/CoreWrapper.cpp b/rtabmap_slam/src/CoreWrapper.cpp
+--- a/rtabmap_slam/src/CoreWrapper.cpp
++++ b/rtabmap_slam/src/CoreWrapper.cpp
+@@ -721,7 +721,7 @@ CoreWrapper::CoreWrapper(const rclcpp::NodeOptions & options) :
+ 		transformThread_ = new std::thread([&](){
+ 			if(tfDelay == 0)
+ 				return;
+-			rclcpp::Rate r(1.0 / tfDelay);
++			rclcpp::WallRate r(1.0 / tfDelay);
+ 			while(tfThreadRunning_)
+ 			{
+ 				mapToOdomMutex_.lock();

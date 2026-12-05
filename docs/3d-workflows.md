@@ -435,9 +435,12 @@ ros2 launch slam_robot_slam_3d \
   rtabmap_rgbd_navigation_safety_regression.launch.py
 ```
 
-它先让前向 RGB-D 在已知自由区内渐进扩图，再复用公共动态障碍评分器验证 3D LiDAR
-的局部/全局代价地图时延、车体净空、实际绕行、终点误差与零碰撞；成功时输出
-`VERDICT PASS` 并自动退出。
+回归默认使用历史场景 `slam_world.sdf`，可传入 `world_file:=structured_loop_3d.sdf`
+测试与交互入口相同的世界。可用 `obstacle_offset_y:=3.0` 把障碍移出名义路线作为
+负向对照。回归先用前向 RGB-D 扩图，再检查局部和全局
+代价地图的标记时延、绕行、车体净空、终点误差及碰撞监视器介入次数。
+净空和绕行使用仿真真值评分，代价地图按各自消息的时间戳和坐标系取样。
+正常通过时输出 `VERDICT PASS` 并自动退出。
 
 专用 RViz 同时显示 RGB、固定 `0.2–4.0 m` 灰度范围的深度图、RGB-D 累计彩色点云、
 实时 3D LiDAR、二维地图、代价地图和路径。继续已有数据库时传

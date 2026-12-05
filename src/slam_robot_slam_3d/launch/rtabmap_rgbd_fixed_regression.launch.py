@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 
 from launch import LaunchDescription
@@ -36,6 +37,20 @@ def prepare_output_files(context):
         if output_path.is_file():
             output_path.unlink()
     return []
+
+
+def finish_after_playback(event, _context, checker):
+    """Run the checker only after successful bag playback."""
+    if event.returncode != 0:
+        raise RuntimeError(f"RGB-D bag playback exited with code {event.returncode}")
+    return [TimerAction(period=20.0, actions=[checker])]
+
+
+def finish_after_checker(event, _context):
+    """Make a failed verdict visible in the launch exit status."""
+    if event.returncode != 0:
+        raise RuntimeError(f"fixed RGB-D checker exited with code {event.returncode}")
+    return [EmitEvent(event=Shutdown(reason="fixed RGB-D verdict passed"))]
 
 
 def generate_launch_description():
@@ -161,24 +176,13 @@ def generate_launch_description():
             RegisterEventHandler(
                 OnProcessExit(
                     target_action=playback,
-                    on_exit=[
-                        TimerAction(
-                            period=20.0,
-                            actions=[checker],
-                        )
-                    ],
+                    on_exit=partial(finish_after_playback, checker=checker),
                 )
             ),
             RegisterEventHandler(
                 OnProcessExit(
                     target_action=checker,
-                    on_exit=[
-                        EmitEvent(
-                            event=Shutdown(
-                                reason="RTAB-Map RGB-D fixed verdict completed"
-                            )
-                        )
-                    ],
+                    on_exit=finish_after_checker,
                 )
             ),
         ]

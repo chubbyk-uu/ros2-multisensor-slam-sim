@@ -7,6 +7,17 @@ PASS = "PASS"
 FAIL = "FAIL"
 
 
+def point_in_target_frame(point, source_base, target_base):
+    """Transform a planar point using the same base pose in both frames."""
+    yaw = target_base[2] - source_base[2]
+    dx = point[0] - source_base[0]
+    dy = point[1] - source_base[1]
+    return (
+        target_base[0] + math.cos(yaw) * dx - math.sin(yaw) * dy,
+        target_base[1] + math.sin(yaw) * dx + math.cos(yaw) * dy,
+    )
+
+
 class NominalRouteDetour:
     """Measure a detour only where a nominal route crosses an obstacle."""
 
@@ -148,15 +159,16 @@ def evaluate(observation, criteria):
         ),
         "local_costmap_observed": bool(observation.local_costmap_observed),
         "global_costmap_latency": (
-            observation.global_costmap_latency
+            0.0 <= observation.global_costmap_latency
             <= criteria.maximum_global_costmap_latency
         ),
         "local_costmap_latency": (
-            observation.local_costmap_latency
+            0.0 <= observation.local_costmap_latency
             <= criteria.maximum_local_costmap_latency
         ),
         "kept_clearance": (
-            observation.minimum_obstacle_clearance
+            math.isfinite(observation.minimum_obstacle_clearance)
+            and observation.minimum_obstacle_clearance
             >= criteria.minimum_clearance
         ),
         "detour_observed": (

@@ -72,8 +72,12 @@ def test_rgbd_lidar_safety_launch_reuses_the_final_combined_stack():
         "database_path",
         "rgbd_dds_profiles_file",
         "wall_watchdog_timeout",
+        "world_file",
+        "obstacle_offset_y",
     } <= arguments
     assert '"rtabmap_rgbd_navigation_simulation.launch.py"' in content
     assert '"--scenario", "dynamic-obstacle"' in content
     assert '"--localization-mode", "online-slam"' in content
     assert '"--pre-map-dynamic-route"' in content
+    assert '"world_file", default_value="slam_world.sdf"' in content
+    assert 'choices=["structured_loop_3d.sdf", "slam_world.sdf"]' in content
