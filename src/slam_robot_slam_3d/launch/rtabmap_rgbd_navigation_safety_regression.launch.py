@@ -76,6 +76,9 @@ def generate_launch_description():
             "rviz": LaunchConfiguration("rviz"),
             "database_path": LaunchConfiguration("database_path"),
             "reset_database": "true",
+            "max_forward_speed": LaunchConfiguration("max_forward_speed"),
+            "responsive_replanning": LaunchConfiguration("responsive_replanning"),
+            "regulated_pursuit": LaunchConfiguration("regulated_pursuit"),
             "rgbd_dds_profiles_file": LaunchConfiguration(
                 "rgbd_dds_profiles_file"
             ),
@@ -89,6 +92,9 @@ def generate_launch_description():
         name="rtabmap_rgbd_navigation_safety_regression",
         output="screen",
         condition=UnlessCondition(LaunchConfiguration("smoke")),
+        remappings=[
+            ("/collision_monitor_state", LaunchConfiguration("monitor_state_topic")),
+        ],
         arguments=[
             "--scenario", "dynamic-obstacle",
             "--localization-mode", "online-slam",
@@ -105,6 +111,7 @@ def generate_launch_description():
             "--pre-map-dynamic-route",
             "--obstacle-offset-y", LaunchConfiguration("obstacle_offset_y"),
             "--dynamic-world-file", LaunchConfiguration("world_file"),
+            "--dynamic-spawn-station", LaunchConfiguration("dynamic_spawn_station"),
         ],
     )
 
@@ -116,11 +123,23 @@ def generate_launch_description():
                 description="Start dependencies without driving the robot.",
             ),
             DeclareLaunchArgument("gui", default_value="false"),
+            DeclareLaunchArgument("max_forward_speed", default_value="0.20"),
+            DeclareLaunchArgument("responsive_replanning", default_value="true"),
+            DeclareLaunchArgument("regulated_pursuit", default_value="true"),
             DeclareLaunchArgument(
                 "world_file", default_value="slam_world.sdf",
                 choices=["structured_loop_3d.sdf", "slam_world.sdf"],
             ),
             DeclareLaunchArgument("obstacle_offset_y", default_value="0.0"),
+            DeclareLaunchArgument(
+                "dynamic_spawn_station", default_value="auto",
+                description="Override the obstacle trigger x coordinate for a timing A/B.",
+            ),
+            DeclareLaunchArgument(
+                "monitor_state_topic",
+                default_value="/collision_monitor_state",
+                description="Scorer input; remap to an unused topic for a negative control.",
+            ),
             DeclareLaunchArgument("rviz", default_value="false"),
             DeclareLaunchArgument("timeout", default_value="300.0"),
             DeclareLaunchArgument(

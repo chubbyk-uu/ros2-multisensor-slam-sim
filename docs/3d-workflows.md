@@ -428,6 +428,12 @@ EKF、RGB-D 同步、RTAB-Map、Nav2 和导航 RViz。全局规划消费由深�
 顶部 `Nav2 Goal`
 在已知自由区设置目标，不需要 `2D Pose Estimate`。
 
+该 RGB-D 组合入口默认使用 Nav2 的 Regulated Pure Pursuit（`0.20 m/s` 期望前进
+速度），全局代价地图更新和单目标重规划均为 `4 Hz`，碰撞监视器仍保持原配置。
+这些默认值不影响 2D、纯 LiDAR 或自研 3D。可用
+`regulated_pursuit:=false responsive_replanning:=false max_forward_speed:=0.50`
+复现原 MPPI 配置；对照原因见[验收记录](acceptance.md#结构化走廊障碍注入时机-ab)。
+
 最终组合的无界面动态障碍验收使用：
 
 ```bash
@@ -439,12 +445,15 @@ ros2 launch slam_robot_slam_3d \
 测试与交互入口相同的世界。可用 `obstacle_offset_y:=3.0` 把障碍移出名义路线作为
 负向对照。回归先用前向 RGB-D 扩图，再检查局部和全局
 代价地图的标记时延、绕行、车体净空、终点误差及碰撞监视器介入次数。
+可传 `monitor_state_topic:=/unused_monitor_state` 断开评分器的状态输入，验证
+回归会提前非零退出，实际监视器与控制链不受这个参数影响。
 净空和绕行使用仿真真值评分，代价地图按各自消息的时间戳和坐标系取样。
 正常通过时输出 `VERDICT PASS` 并自动退出。
 
 专用 RViz 同时显示 RGB、固定 `0.2–4.0 m` 灰度范围的深度图、RGB-D 累计彩色点云、
-实时 3D LiDAR、二维地图、代价地图和路径。继续已有数据库时传
-`reset_database:=false`；默认 `true` 会开始一张新图。
+实时 3D LiDAR、二维地图、代价地图和路径。RGB-D 建图与组合导航默认保留共用的
+`~/.ros/rtabmap_rgbd.db`；需要明确清空并重新建图时传 `reset_database:=true`。
+切换世界时，建议用 `database_path` 指定另一份数据库，不混用不同世界的地图。
 
 障碍物安全扫掠高度为 `0.05–0.45 m`：机器人含雷达总高 `0.35 m`，另留
 `0.10 m` 余量。这个二维导航模型会绕开安全高度内的最大障碍外轮廓，同时

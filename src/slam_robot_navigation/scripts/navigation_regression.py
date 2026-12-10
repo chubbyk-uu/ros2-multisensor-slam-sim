@@ -11,7 +11,7 @@ from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav2_msgs.msg import CollisionMonitorState
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
-from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.parameter import Parameter
@@ -28,6 +28,7 @@ from slam_robot_navigation.blocked_road import (
     failed_checks,
 )
 from slam_robot_navigation.dynamic_obstacle import (
+    CostmapObservationWindow,
     DynamicObstacleCriteria,
     DynamicObstacleObservation,
     evaluate as evaluate_dynamic_obstacle,
@@ -174,6 +175,7 @@ class NavigationRegression:
         seal_offset_x=0.0,
         obstacle_offset_y=0.0,
         structured_dynamic_route=False,
+        dynamic_spawn_station=None,
     ):
         self.navigator = navigator
         # The Gazebo entity services are namespaced by world, and the
@@ -195,12 +197,17 @@ class NavigationRegression:
             self.dynamic_station = 2.25
             self.dynamic_obstacle_x = 3.40
             self.dynamic_obstacle_y = 0.35 + obstacle_offset_y
+        if dynamic_spawn_station is not None:
+            self.dynamic_station = dynamic_spawn_station
+        self.dynamic_travels_west = not structured_dynamic_route
         self.collision_actions = 0
         self.last_collision_action = CollisionMonitorState.DO_NOTHING
         self.obstacle_spawned = False
         self.global_costmap_observed = False
         self.local_costmap_observed = False
         self.obstacle_spawn_simulation_time = None
+        self.last_safety_trace = -math.inf
+        self.last_plan_trace = {}
         self.global_costmap_latency = math.nan
         self.local_costmap_latency = math.nan
         self.minimum_obstacle_distance = math.inf
@@ -208,6 +215,10 @@ class NavigationRegression:
         self.detour_monitor = None
         self.truth_poses = deque(maxlen=150)
         self.pending_costmaps = deque(maxlen=16)
+        self.costmap_windows = {
+            "local": CostmapObservationWindow(rolling=True),
+            "global": CostmapObservationWindow(rolling=False),
+        }
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self.navigator)
         self.blockage_spawned = False
@@ -237,7 +248,7 @@ class NavigationRegression:
                 self._amcl_pose_callback,
                 10,
             )
-        self.navigator.create_subscription(
+        self.collision_subscription = self.navigator.create_subscription(
             CollisionMonitorState,
             "/collision_monitor_state",
             self._collision_callback,
@@ -275,20 +286,79 @@ class NavigationRegression:
             and message.action_type != self.last_collision_action
         ):
             self.collision_actions += 1
+            print(
+                f"safety transition t={self.simulation_time():.3f} "
+                f"action={message.action_type} polygon={message.polygon_name!r}",
+                flush=True,
+            )
         self.last_collision_action = message.action_type
 
-    def _costmap_contains_obstacle(self, message, obstacle):
+    def trace_plan(self, topic, message):
+        if not self.obstacle_spawned or not message.poses:
+            return
+        stamp = self.simulation_time()
+        if stamp - self.last_plan_trace.get(topic, -math.inf) < 0.25:
+            return
+        self.last_plan_trace[topic] = stamp
+        step = max(1, len(message.poses) // 20)
+        points = " ".join(
+            f"({p.pose.position.x:.2f},{p.pose.position.y:.2f})"
+            for p in message.poses[::step]
+        )
+        print(
+            f"safety plan t={stamp:.3f} topic={topic} "
+            f"frame={message.header.frame_id} {points}", flush=True,
+        )
+
+    def collision_monitor_available(self, timeout=2.0):
+        """
+        Verify the matched state publisher and lifecycle, not a heartbeat.
+
+        Jazzy publishes this topic on transitions, so a healthy quiet run
+        can have no state messages at all.
+        """
+        deadline = time.monotonic() + timeout
+        client = self.navigator.create_client(
+            GetState, "/collision_monitor/get_state"
+        )
+        try:
+            while not self.collision_subscription.get_publisher_count():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return False
+                rclpy.spin_once(self.navigator, timeout_sec=min(0.1, remaining))
+            if not client.wait_for_service(
+                timeout_sec=max(0.0, deadline - time.monotonic())
+            ):
+                return False
+            future = client.call_async(GetState.Request())
+            rclpy.spin_until_future_complete(
+                self.navigator, future,
+                timeout_sec=max(0.0, deadline - time.monotonic()),
+            )
+            return (
+                future.done()
+                and future.result() is not None
+                and future.result().current_state.label == "active"
+                and self.collision_subscription.get_publisher_count() > 0
+            )
+        finally:
+            self.navigator.destroy_client(client)
+
+    def _costmap_obstacle_cell(self, message, obstacle):
         resolution = message.info.resolution
         origin = message.info.origin.position
         if not math.isfinite(resolution) or resolution <= 0.0:
-            return False
+            return None
         x, y = point_in_target_frame(
             obstacle, (origin.x, origin.y, planar_yaw(message.info.origin.orientation)),
             (0.0, 0.0, 0.0),
         )
-        cell_x = math.floor(x / resolution)
-        cell_y = math.floor(y / resolution)
-        radius_cells = max(1, round(0.20 / resolution))
+        return math.floor(x / resolution), math.floor(y / resolution)
+
+    def _costmap_contains_obstacle(self, message, cell):
+        cell_x, cell_y = cell
+        radius_cells = max(1, round(0.20 / message.info.resolution))
         values = []
         for y in range(cell_y - radius_cells, cell_y + radius_cells + 1):
             if y < 0 or y >= message.info.height:
@@ -334,6 +404,12 @@ class NavigationRegression:
             return
         self.truth_poses.append((stamp, truth))
         if self.obstacle_spawned and stamp >= self.obstacle_spawn_simulation_time:
+            if stamp - self.last_safety_trace >= 0.20:
+                self.last_safety_trace = stamp
+                print(
+                    f"safety truth t={stamp:.3f} x={truth[0]:.3f} "
+                    f"y={truth[1]:.3f} yaw={truth[2]:.3f}", flush=True,
+                )
             self.minimum_obstacle_distance = min(
                 self.minimum_obstacle_distance,
                 math.hypot(truth[0] - self.dynamic_obstacle_x,
@@ -374,12 +450,23 @@ class NavigationRegression:
                 (transform.translation.x, transform.translation.y,
                  planar_yaw(transform.rotation)),
             )
-            if self._costmap_contains_obstacle(message, obstacle):
-                latency = stamp - self.obstacle_spawn_simulation_time
+            cell = self._costmap_obstacle_cell(message, obstacle)
+            if cell is None:
+                continue
+            inside = 0 <= cell[0] < message.info.width and 0 <= cell[1] < message.info.height
+            latency = self.costmap_windows[layer].observe(
+                stamp, self.obstacle_spawn_simulation_time, inside,
+            )
+            if latency is None:
+                continue
+            if self._costmap_contains_obstacle(message, cell):
                 setattr(self, f"{layer}_costmap_observed", True)
                 setattr(self, f"{layer}_costmap_latency", latency)
-                print(f"  {layer} costmap marked the obstacle after {latency:.3f} sim s",
-                      flush=True)
+                print(
+                    f"  {layer} costmap marked the obstacle after {latency:.3f} eligible sim s "
+                    f"({stamp - self.obstacle_spawn_simulation_time:.3f} sim s since spawn)",
+                    flush=True,
+                )
 
     def _odometry_callback(self, message):
         linear = message.twist.twist.linear
@@ -722,6 +809,7 @@ class NavigationRegression:
         self.obstacle_spawned = future.result().success
         if self.obstacle_spawned:
             self.obstacle_spawn_simulation_time = self.simulation_time()
+            print(f"safety spawn t={self.obstacle_spawn_simulation_time:.3f}", flush=True)
         return self.obstacle_spawned
 
     def delete_obstacle(self):
@@ -921,6 +1009,7 @@ class NavigationRegression:
             minimum_blockage_clearance=minimum_clearance,
             collision_actions=self.collision_actions,
             ended_within_budget=ended_within_budget,
+            collision_monitor_available=self.collision_monitor_available(),
         )
         verdict, checks = evaluate_blocked_road(observation, criteria)
         return {
@@ -944,6 +1033,10 @@ class NavigationRegression:
                 "goal_error": math.nan,
             }
 
+        for topic in ("/plan", "/transformed_global_plan"):
+            self.navigator.create_subscription(
+                Path, topic, lambda msg, name=topic: self.trace_plan(name, msg), 10
+            )
         # Remove an entity left behind by an interrupted previous test.
         self.delete_obstacle()
         goal_pose = self.make_pose(*self.dynamic_goal)
@@ -1000,7 +1093,7 @@ class NavigationRegression:
 
                 passed_station = (
                     position.x <= self.dynamic_station
-                    if self.dynamic_station < 0.0 else position.x >= self.dynamic_station
+                    if self.dynamic_travels_west else position.x >= self.dynamic_station
                 )
                 if not self.obstacle_spawned and passed_station:
                     if not self.spawn_obstacle():
@@ -1095,6 +1188,7 @@ def parse_arguments(argv=None):
         choices=("slam_world.sdf", "structured_loop_3d.sdf"),
         help="Select the route matching the dynamic-obstacle test world.",
     )
+    parser.add_argument("--dynamic-spawn-station", default="auto")
     parser.add_argument(
         "--scenario",
         choices=("multi-goal", "dynamic-obstacle", "blocked-road"),
@@ -1135,11 +1229,12 @@ def parse_arguments(argv=None):
         help="Minimum body-to-obstacle clearance in metres (default: 0.15).",
     )
     parser.add_argument(
-        "--minimum-path-deviation",
+        "--minimum-crossing-separation", "--minimum-path-deviation",
+        dest="minimum_path_deviation",
         type=float,
         default=None,
         help=(
-            "Minimum obstacle-local detour from the nominal route. Defaults "
+            "Minimum obstacle-to-base lateral separation at the route crossing. Defaults "
             "to the robot plus obstacle circumscribed radii."
         ),
     )
@@ -1320,6 +1415,11 @@ def main():
     ):
         if not math.isfinite(value):
             raise ValueError(f"{name} must be finite")
+    dynamic_spawn_station = (
+        None if args.dynamic_spawn_station == "auto" else float(args.dynamic_spawn_station)
+    )
+    if dynamic_spawn_station is not None and not math.isfinite(dynamic_spawn_station):
+        raise ValueError("dynamic_spawn_station must be finite")
     rclpy.init()
     navigator = BasicNavigator("navigation_regression")
     navigator.set_parameters(
@@ -1340,6 +1440,7 @@ def main():
         seal_offset_x=args.seal_offset_x,
         obstacle_offset_y=args.obstacle_offset_y,
         structured_dynamic_route=structured_dynamic_route,
+        dynamic_spawn_station=dynamic_spawn_station,
     )
 
     try:
@@ -1357,6 +1458,10 @@ def main():
             )
             print("VERDICT INFRA_UNSTABLE", flush=True)
             raise SystemExit(2)
+        if args.scenario != "multi-goal" and not regression.collision_monitor_available():
+            print("summary: result=COLLISION_MONITOR_UNAVAILABLE", flush=True)
+            print("VERDICT FAIL", flush=True)
+            raise SystemExit(1)
         if args.scenario == "multi-goal":
             print(f"sending {len(DEFAULT_ROUTE)} navigation poses", flush=True)
             result = regression.run(
@@ -1491,7 +1596,10 @@ def main():
                     "local_costmap_latency", math.inf
                 ),
                 minimum_obstacle_clearance=minimum_clearance,
-                maximum_path_deviation=regression.maximum_path_deviation,
+                crossing_lateral_separation=(
+                    regression.detour_monitor.crossing_lateral_separation
+                    if regression.detour_monitor is not None else None
+                ),
                 obstacle_on_nominal_route=result.get(
                     "obstacle_on_nominal_route", False
                 ),
@@ -1501,6 +1609,7 @@ def main():
                 goal_error=result["goal_error"],
                 recoveries=result["recoveries"],
                 collision_actions=regression.collision_actions,
+                collision_monitor_available=regression.collision_monitor_available(),
             )
             criteria = DynamicObstacleCriteria(
                 maximum_global_costmap_latency=(
@@ -1533,6 +1642,7 @@ def main():
                 f"clearance={minimum_clearance:.3f} m "
                 f"maximum_path_deviation="
                 f"{regression.maximum_path_deviation:.3f} m "
+                f"crossing_lateral_separation={observation.crossing_lateral_separation} "
                 f"obstacle_on_nominal_route="
                 f"{result.get('obstacle_on_nominal_route', False)} "
                 f"crossed_obstacle_station="

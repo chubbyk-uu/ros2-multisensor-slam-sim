@@ -62,9 +62,12 @@ def generate_launch_description():
                 "database_path",
                 default_value=str(Path.home() / ".ros" / "rtabmap_rgbd.db"),
             ),
-            DeclareLaunchArgument("reset_database", default_value="true"),
+            DeclareLaunchArgument("reset_database", default_value="false"),
             DeclareLaunchArgument("autostart", default_value="true"),
             DeclareLaunchArgument("use_composition", default_value="False"),
+            DeclareLaunchArgument("max_forward_speed", default_value="0.20"),
+            DeclareLaunchArgument("responsive_replanning", default_value="true"),
+            DeclareLaunchArgument("regulated_pursuit", default_value="true"),
             DeclareLaunchArgument(
                 "rgbd_dds_profiles_file",
                 default_value=EnvironmentVariable(
@@ -115,6 +118,9 @@ def generate_launch_description():
                             ),
                             "map_topic": "/rtabmap/map",
                             "lidar_topic": "/lidar_3d/points",
+                            "max_forward_speed": LaunchConfiguration("max_forward_speed"),
+                            "responsive_replanning": LaunchConfiguration("responsive_replanning"),
+                            "regulated_pursuit": LaunchConfiguration("regulated_pursuit"),
                         }.items(),
                     )
                 ],

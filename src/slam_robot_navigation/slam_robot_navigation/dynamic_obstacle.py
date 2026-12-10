@@ -18,6 +18,30 @@ def point_in_target_frame(point, source_base, target_base):
     )
 
 
+class CostmapObservationWindow:
+    """Measure latency from spawn or the first sampled rolling-window entry."""
+
+    def __init__(self, rolling):
+        self.rolling = rolling
+        self.outside_stamp = None
+        self.eligible_since = None
+
+    def observe(self, stamp, spawn_stamp, inside):
+        """Return elapsed eligible time, or None if the center is out of bounds."""
+        if not inside:
+            if self.outside_stamp is None or stamp < self.outside_stamp:
+                self.outside_stamp = stamp
+            return None
+        if self.eligible_since is None:
+            entered = (
+                self.rolling
+                and self.outside_stamp is not None
+                and self.outside_stamp < stamp
+            )
+            self.eligible_since = stamp if entered else spawn_stamp
+        return stamp - self.eligible_since
+
+
 class NominalRouteDetour:
     """Measure a detour only where a nominal route crosses an obstacle."""
 
@@ -56,8 +80,8 @@ class NominalRouteDetour:
         self.route_half_width = route_half_width
         self.observation_half_window = observation_half_window
         self.maximum_local_deviation = 0.0
-        self.saw_before_obstacle = False
-        self.saw_after_obstacle = False
+        self.crossing_lateral_separation = None
+        self.previous_point = None
 
     def _coordinates(self, point):
         relative_x = point[0] - self.start[0]
@@ -72,14 +96,19 @@ class NominalRouteDetour:
 
     @property
     def crossed_obstacle_station(self):
-        return self.saw_before_obstacle and self.saw_after_obstacle
+        return self.crossing_lateral_separation is not None
 
     def observe(self, point):
         if not all(math.isfinite(value) for value in point):
             return
         along, cross = self._coordinates(point)
-        self.saw_before_obstacle |= along <= self.obstacle_along
-        self.saw_after_obstacle |= along >= self.obstacle_along
+        if self.previous_point is not None and not self.crossed_obstacle_station:
+            previous_along, previous_cross = self.previous_point
+            if previous_along < self.obstacle_along <= along:
+                fraction = (self.obstacle_along - previous_along) / (along - previous_along)
+                crossing = previous_cross + fraction * (cross - previous_cross)
+                self.crossing_lateral_separation = abs(crossing - self.obstacle_cross)
+        self.previous_point = (along, cross)
         if abs(along - self.obstacle_along) <= self.observation_half_window:
             self.maximum_local_deviation = max(
                 self.maximum_local_deviation, abs(cross)
@@ -129,12 +158,13 @@ class DynamicObstacleObservation:
         global_costmap_latency,
         local_costmap_latency,
         minimum_obstacle_clearance,
-        maximum_path_deviation,
+        crossing_lateral_separation,
         obstacle_on_nominal_route,
         crossed_obstacle_station,
         goal_error,
         recoveries,
         collision_actions,
+        collision_monitor_available,
     ):
         self.goal_reached = goal_reached
         self.global_costmap_observed = global_costmap_observed
@@ -142,12 +172,13 @@ class DynamicObstacleObservation:
         self.global_costmap_latency = global_costmap_latency
         self.local_costmap_latency = local_costmap_latency
         self.minimum_obstacle_clearance = minimum_obstacle_clearance
-        self.maximum_path_deviation = maximum_path_deviation
+        self.crossing_lateral_separation = crossing_lateral_separation
         self.obstacle_on_nominal_route = obstacle_on_nominal_route
         self.crossed_obstacle_station = crossed_obstacle_station
         self.goal_error = goal_error
         self.recoveries = recoveries
         self.collision_actions = collision_actions
+        self.collision_monitor_available = collision_monitor_available
 
 
 def evaluate(observation, criteria):
@@ -174,11 +205,14 @@ def evaluate(observation, criteria):
         "detour_observed": (
             observation.obstacle_on_nominal_route
             and observation.crossed_obstacle_station
-            and observation.maximum_path_deviation
+            and observation.crossing_lateral_separation is not None
+            and math.isfinite(observation.crossing_lateral_separation)
+            and observation.crossing_lateral_separation
             >= criteria.minimum_path_deviation
         ),
         "goal_error": observation.goal_error <= criteria.maximum_goal_error,
         "recovery_budget": observation.recoveries <= criteria.maximum_recoveries,
+        "collision_monitor_available": bool(observation.collision_monitor_available),
         "collision_free": observation.collision_actions == 0,
     }
     return (PASS if all(checks.values()) else FAIL), checks

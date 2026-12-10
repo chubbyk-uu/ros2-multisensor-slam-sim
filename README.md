@@ -110,10 +110,11 @@ colcon test && colcon test-result --all   # gtest、pytest 与静态检查
 
 ## 后续可选改进
 
-WSL2 上的 RTAB-Map TF 停更可通过单调时钟补丁修复。组合导航在
-`structured_loop_3d` 的净空、绕行和碰撞监视器判据仍待复测通过。
+WSL2 上的 RTAB-Map TF 停更可通过单调时钟补丁修复。RGB-D 组合导航使用较低
+前进速度、更快重规划和 Nav2 的 Regulated Pure Pursuit 后，默认交互世界
+`structured_loop_3d` 的原近距离突发障碍回归与 `slam_world` 对照均已通过。
 [修复安装](docs/getting-started.md#wsl2-下-rtab-map-的-tf-时钟修复) ·
-[复测记录](docs/acceptance.md#rtab-map-rgb-d-在线基线)
+[复测记录](docs/acceptance.md#结构化走廊障碍注入时机-ab)
 
 以下项目是 `v1.0.0` 已知且接受的能力边界，不影响当前验收结论；若继续维护，可按
 实际使用需求逐项推进：

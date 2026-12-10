@@ -48,7 +48,7 @@ def generate_launch_description():
                 "database_path",
                 default_value=str(Path.home() / ".ros" / "rtabmap_rgbd.db"),
             ),
-            DeclareLaunchArgument("reset_database", default_value="true"),
+            DeclareLaunchArgument("reset_database", default_value="false"),
             DeclareLaunchArgument(
                 "rgbd_dds_profiles_file",
                 default_value=EnvironmentVariable(

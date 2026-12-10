@@ -74,6 +74,11 @@ def test_rgbd_lidar_safety_launch_reuses_the_final_combined_stack():
         "wall_watchdog_timeout",
         "world_file",
         "obstacle_offset_y",
+        "monitor_state_topic",
+        "dynamic_spawn_station",
+        "max_forward_speed",
+        "responsive_replanning",
+        "regulated_pursuit",
     } <= arguments
     assert '"rtabmap_rgbd_navigation_simulation.launch.py"' in content
     assert '"--scenario", "dynamic-obstacle"' in content

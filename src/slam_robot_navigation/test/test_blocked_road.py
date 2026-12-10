@@ -50,6 +50,7 @@ def observation(**overrides):
         "recoveries": 2,
         "minimum_blockage_clearance": 0.45,
         "collision_actions": 0,
+        "collision_monitor_available": True,
         "ended_within_budget": True,
     }
     fields.update(overrides)
@@ -156,6 +157,7 @@ def test_only_the_recovery_ceiling_may_be_blamed_on_a_busy_host():
         ("final_speed", 0.4),
         ("minimum_blockage_clearance", 0.05),
         ("collision_actions", 1),
+        ("collision_monitor_available", False),
         ("recoveries", 0),
         ("goal_reached", True),
         ("ended_within_budget", False),

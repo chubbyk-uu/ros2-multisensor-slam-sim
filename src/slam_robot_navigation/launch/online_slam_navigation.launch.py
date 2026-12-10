@@ -1,5 +1,7 @@
+import math
+
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -31,17 +33,10 @@ VOXEL_RESOLUTION_Z = "0.03"
 VOXEL_COUNT_Z = "15"
 
 
-def generate_launch_description():
+def launch_navigation(context):
     navigation_launch = PathJoinSubstitution(
         [FindPackageShare("nav2_bringup"), "launch", "navigation_launch.py"]
     )
-    official_params = PathJoinSubstitution(
-        [FindPackageShare("nav2_bringup"), "params", "nav2_params.yaml"]
-    )
-    official_rviz = PathJoinSubstitution(
-        [FindPackageShare("nav2_bringup"), "rviz", "nav2_default_view.rviz"]
-    )
-
     use_sim_time = LaunchConfiguration("use_sim_time")
     use_rviz = LaunchConfiguration("use_rviz")
     autostart = LaunchConfiguration("autostart")
@@ -50,10 +45,40 @@ def generate_launch_description():
     rviz_config = LaunchConfiguration("rviz_config")
     map_topic = LaunchConfiguration("map_topic")
     lidar_topic = LaunchConfiguration("lidar_topic")
+    forward_speed = LaunchConfiguration("max_forward_speed").perform(context)
+    regulated_pursuit = IfCondition(LaunchConfiguration("regulated_pursuit")).evaluate(context)
+    responsive_replanning = IfCondition(LaunchConfiguration("responsive_replanning"))
+    response_params = {}
+    if forward_speed:
+        speed = float(forward_speed)
+        if not math.isfinite(speed) or speed <= 0.0:
+            raise ValueError("max_forward_speed must be finite and positive")
+        speed_key = "desired_linear_vel" if regulated_pursuit else "vx_max"
+        response_params[f"controller_server.ros__parameters.FollowPath.{speed_key}"] = str(speed)
+    if regulated_pursuit:
+        response_params.update({
+            "controller_server.ros__parameters.FollowPath.plugin":
+                "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController",
+            "controller_server.ros__parameters.FollowPath.use_collision_detection": "true",
+            "controller_server.ros__parameters.FollowPath.lookahead_dist": "0.45",
+        })
+    else:
+        # Keep MPPI collision scoring consistent with the asymmetric footprint.
+        response_params[
+            "controller_server.ros__parameters.FollowPath.CostCritic.consider_footprint"
+        ] = "true"
+    if responsive_replanning.evaluate(context):
+        response_params.update({
+            "global_costmap.global_costmap.ros__parameters.update_frequency": "4.0",
+            "bt_navigator.ros__parameters.default_nav_to_pose_bt_xml": PathJoinSubstitution([
+                FindPackageShare("slam_robot_navigation"), "config",
+                "navigate_to_pose_fast_replanning.xml",
+            ]),
+        })
 
-    # Keep Nav2's Jazzy defaults and only adapt frame, footprint, and standard
-    # map / PointCloud2 interfaces for online RTAB-Map SLAM. Map Server and
-    # AMCL are deliberately absent: RTAB-Map already owns map -> odom.
+    # Adapt Jazzy's defaults for the online SLAM frames and interfaces.
+    # The motion-response profile is opt-in for users of this shared launch.
+    # Map Server and AMCL are absent: online SLAM already owns map -> odom.
     configured_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites={
@@ -68,11 +93,7 @@ def generate_launch_description():
                 "base_footprint",
             "global_costmap.global_costmap.ros__parameters.footprint":
                 ROBOT_FOOTPRINT,
-            # The robot footprint is asymmetric, with a longer rear overhang.
-            # Keep MPPI collision scoring consistent with both costmaps instead
-            # of falling back to the official circular-cost default.
-            "controller_server.ros__parameters.FollowPath."
-            "CostCritic.consider_footprint": "true",
+            **response_params,
             "global_costmap.global_costmap.ros__parameters.static_layer.map_topic":
                 map_topic,
             "global_costmap.global_costmap.ros__parameters."
@@ -113,36 +134,50 @@ def generate_launch_description():
         convert_types=True,
     )
 
-    return LaunchDescription(
-        [
-            DeclareLaunchArgument("use_sim_time", default_value="true"),
-            DeclareLaunchArgument("use_rviz", default_value="true"),
-            DeclareLaunchArgument("autostart", default_value="true"),
-            DeclareLaunchArgument("use_composition", default_value="False"),
-            DeclareLaunchArgument("params_file", default_value=official_params),
-            DeclareLaunchArgument("rviz_config", default_value=official_rviz),
-            DeclareLaunchArgument("map_topic", default_value="/rtabmap/map"),
-            DeclareLaunchArgument("lidar_topic", default_value="/lidar_3d/points"),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(navigation_launch),
-                launch_arguments={
-                    "namespace": "",
-                    "use_sim_time": use_sim_time,
-                    "params_file": configured_params,
-                    "autostart": autostart,
-                    "use_composition": use_composition,
-                    "use_respawn": "false",
-                }.items(),
-            ),
-            Node(
-                package="rviz2",
-                executable="rviz2",
-                name="rtabmap_navigation_rviz",
-                output="screen",
-                condition=IfCondition(use_rviz),
-                arguments=["-d", rviz_config],
-                parameters=[{"use_sim_time": use_sim_time}],
-                remappings=[("/map", map_topic)],
-            ),
-        ]
-    )
+    return [
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(navigation_launch),
+            launch_arguments={
+                "namespace": "",
+                "use_sim_time": use_sim_time,
+                "params_file": configured_params,
+                "autostart": autostart,
+                "use_composition": use_composition,
+                "use_respawn": "false",
+            }.items(),
+        ),
+        Node(
+            package="rviz2",
+            executable="rviz2",
+            name="rtabmap_navigation_rviz",
+            output="screen",
+            condition=IfCondition(use_rviz),
+            arguments=["-d", rviz_config],
+            parameters=[{"use_sim_time": use_sim_time}],
+            remappings=[("/map", map_topic)],
+        ),
+    ]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument("use_sim_time", default_value="true"),
+        DeclareLaunchArgument("use_rviz", default_value="true"),
+        DeclareLaunchArgument("autostart", default_value="true"),
+        DeclareLaunchArgument("use_composition", default_value="False"),
+        DeclareLaunchArgument("params_file", default_value=PathJoinSubstitution(
+            [FindPackageShare("nav2_bringup"), "params", "nav2_params.yaml"]
+        )),
+        DeclareLaunchArgument("rviz_config", default_value=PathJoinSubstitution(
+            [FindPackageShare("nav2_bringup"), "rviz", "nav2_default_view.rviz"]
+        )),
+        DeclareLaunchArgument("map_topic", default_value="/rtabmap/map"),
+        DeclareLaunchArgument("lidar_topic", default_value="/lidar_3d/points"),
+        DeclareLaunchArgument(
+            "max_forward_speed", default_value="",
+            description="Override the MPPI forward speed cap (m/s); empty keeps params_file.",
+        ),
+        DeclareLaunchArgument("responsive_replanning", default_value="false"),
+        DeclareLaunchArgument("regulated_pursuit", default_value="false"),
+        OpaqueFunction(function=launch_navigation),
+    ])

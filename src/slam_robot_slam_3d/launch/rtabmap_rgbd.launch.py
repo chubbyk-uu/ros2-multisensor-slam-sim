@@ -64,7 +64,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "reset_database",
-                default_value="true",
+                default_value="false",
                 description="Delete the RGB-D database before mapping.",
             ),
             DeclareLaunchArgument(

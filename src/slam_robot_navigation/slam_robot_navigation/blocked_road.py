@@ -94,6 +94,7 @@ class BlockedRoadObservation:
         minimum_blockage_clearance,
         collision_actions,
         ended_within_budget,
+        collision_monitor_available,
     ):
         self.goal_reached = goal_reached
         self.blockage_closed_in_costmap = blockage_closed_in_costmap
@@ -103,6 +104,7 @@ class BlockedRoadObservation:
         self.minimum_blockage_clearance = minimum_blockage_clearance
         self.collision_actions = collision_actions
         self.ended_within_budget = ended_within_budget
+        self.collision_monitor_available = collision_monitor_available
 
 
 def evaluate(observation, criteria):
@@ -123,8 +125,8 @@ def evaluate(observation, criteria):
         "kept_clearance": (
             observation.minimum_blockage_clearance >= criteria.minimum_clearance
         ),
-        # Collision Monitor interventions cover contacts and imminent unsafe
-        # motion anywhere on the route, not only at the test seal.
+        # Monitor interventions are not measurements of physical contact.
+        "collision_monitor_available": bool(observation.collision_monitor_available),
         "collision_free": observation.collision_actions == 0,
         "recovery_floor": observation.recoveries >= criteria.minimum_recoveries,
         "recovery_ceiling": (
