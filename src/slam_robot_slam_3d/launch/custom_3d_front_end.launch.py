@@ -43,6 +43,7 @@ def generate_launch_description():
         {
             "use_sim_time": LaunchConfiguration("use_sim_time"),
             "persistence.mode": LaunchConfiguration("mode"),
+            "localization.initialization": LaunchConfiguration("initialization"),
             "persistence.snapshot_path": LaunchConfiguration("snapshot_path"),
             "persistence.load_snapshot": LaunchConfiguration("load_snapshot"),
             "persistence.save_on_shutdown": LaunchConfiguration(
@@ -64,6 +65,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
             DeclareLaunchArgument("mode", default_value="mapping"),
+            DeclareLaunchArgument("initialization", default_value="resume"),
             DeclareLaunchArgument(
                 "snapshot_path",
                 default_value=str(

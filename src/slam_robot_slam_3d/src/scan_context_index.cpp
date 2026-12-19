@@ -79,9 +79,22 @@ std::vector<ScanContextCandidate> ScanContextIndex::addAndQuery(
   current.accumulated_distance = keyframe.accumulated_distance;
   current.descriptor = makeDescriptor(keyframe);
 
-  const auto candidates = query(current);
+  const auto candidates = query(current, last_query_diagnostics_, false);
   entries_.push_back(std::move(current));
   return candidates;
+}
+
+std::vector<ScanContextCandidate> ScanContextIndex::queryMap(const GlobalKeyframe & scan) const
+{
+  if (!scan.registration_scan || scan.registration_scan->empty() ||
+    !scan.base_to_sensor.matrix().allFinite())
+  {
+    throw std::invalid_argument("invalid localization scan");
+  }
+  Entry current;
+  current.descriptor = makeDescriptor(scan);
+  ScanContextQueryDiagnostics diagnostics;
+  return query(current, diagnostics, true);
 }
 
 std::size_t ScanContextIndex::size() const
@@ -132,9 +145,9 @@ ScanContextIndex::Descriptor ScanContextIndex::makeDescriptor(
 }
 
 std::vector<ScanContextCandidate> ScanContextIndex::query(
-  const Entry & current)
+  const Entry & current, ScanContextQueryDiagnostics & diagnostics, bool global) const
 {
-  last_query_diagnostics_ = {};
+  diagnostics = {};
   struct RingKeyCandidate
   {
     const Entry * entry;
@@ -142,15 +155,15 @@ std::vector<ScanContextCandidate> ScanContextIndex::query(
   };
   std::vector<RingKeyCandidate> ring_key_candidates;
   for (const auto & historical : entries_) {
-    if (current.keyframe_id <= historical.keyframe_id ||
+    if (!global && (current.keyframe_id <= historical.keyframe_id ||
       current.keyframe_id - historical.keyframe_id <
       parameters_.minimum_keyframe_separation ||
       current.accumulated_distance - historical.accumulated_distance <
-      parameters_.minimum_travel_distance)
+      parameters_.minimum_travel_distance))
     {
       continue;
     }
-    ++last_query_diagnostics_.eligible_candidates;
+    ++diagnostics.eligible_candidates;
     ring_key_candidates.push_back(
       {&historical, ringKeyDistance(current.descriptor.ring_key,
       historical.descriptor.ring_key)});
@@ -163,36 +176,40 @@ std::vector<ScanContextCandidate> ScanContextIndex::query(
   if (ring_key_candidates.size() > parameters_.ring_key_candidate_count) {
     ring_key_candidates.resize(parameters_.ring_key_candidate_count);
   }
-  last_query_diagnostics_.shortlisted_candidates = ring_key_candidates.size();
+  diagnostics.shortlisted_candidates = ring_key_candidates.size();
 
   std::vector<ScanContextCandidate> candidates;
   candidates.reserve(ring_key_candidates.size());
   for (const auto & ring_key_candidate : ring_key_candidates) {
     const auto [descriptor_distance, shift] = alignedDescriptorDistance(
       current.descriptor.cells, ring_key_candidate.entry->descriptor.cells);
-    if (last_query_diagnostics_.best_descriptor_distance < 0.0 ||
-      descriptor_distance < last_query_diagnostics_.best_descriptor_distance)
+    if (diagnostics.best_descriptor_distance < 0.0 ||
+      descriptor_distance < diagnostics.best_descriptor_distance)
     {
-      last_query_diagnostics_.best_descriptor_distance = descriptor_distance;
+      diagnostics.best_descriptor_distance = descriptor_distance;
     }
     if (descriptor_distance <= 0.05) {
-      ++last_query_diagnostics_.distance_at_most_0_05;
+      ++diagnostics.distance_at_most_0_05;
     }
     if (descriptor_distance <= 0.10) {
-      ++last_query_diagnostics_.distance_at_most_0_10;
+      ++diagnostics.distance_at_most_0_10;
     }
     if (descriptor_distance <= 0.15) {
-      ++last_query_diagnostics_.distance_at_most_0_15;
+      ++diagnostics.distance_at_most_0_15;
     }
-    if (descriptor_distance > parameters_.maximum_descriptor_distance) {
-      ++last_query_diagnostics_.descriptor_rejections;
+    if (!std::isfinite(descriptor_distance) ||
+      (!global && descriptor_distance > parameters_.maximum_descriptor_distance))
+    {
+      ++diagnostics.descriptor_rejections;
       continue;
     }
     candidates.push_back({
         ring_key_candidate.entry->keyframe_id,
         descriptor_distance,
         ring_key_candidate.distance,
-        -kTwoPi * static_cast<double>(shift) /
+        // current[column] matches historical[column + shift]. For a map
+        // seed we need current -> historical, not the reverse rotation.
+        (global ? kTwoPi : -kTwoPi) * static_cast<double>(shift) /
         static_cast<double>(parameters_.angular_bins)});
   }
   std::sort(
@@ -203,7 +220,7 @@ std::vector<ScanContextCandidate> ScanContextIndex::query(
   if (candidates.size() > parameters_.maximum_candidates) {
     candidates.resize(parameters_.maximum_candidates);
   }
-  last_query_diagnostics_.accepted_candidates = candidates.size();
+  diagnostics.accepted_candidates = candidates.size();
   return candidates;
 }
 

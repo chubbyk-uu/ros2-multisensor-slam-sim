@@ -115,7 +115,7 @@ target_link_libraries(
   PUBLIC global_keyframe_map occupancy_projection_contract Eigen3::Eigen ${PCL_LIBRARIES}
 )
 
-add_library(scan_context_index src/scan_context_index.cpp)
+add_library(scan_context_index src/scan_context_index.cpp src/global_localizer.cpp)
 target_compile_features(scan_context_index PUBLIC cxx_std_17)
 target_compile_options(scan_context_index PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(
@@ -126,7 +126,7 @@ target_include_directories(
 )
 target_link_libraries(
   scan_context_index
-  PUBLIC global_keyframe_map Eigen3::Eigen ${PCL_LIBRARIES}
+  PUBLIC global_keyframe_map Eigen3::Eigen ${PCL_LIBRARIES} scan_to_map_matcher
 )
 
 add_library(loop_closure_verifier src/loop_closure_verifier.cpp)
@@ -209,6 +209,10 @@ ament_target_dependencies(
   sensor_msgs
 )
 
+add_executable(localization_velocity_gate src/localization_velocity_gate.cpp)
+target_compile_features(localization_velocity_gate PUBLIC cxx_std_17)
+ament_target_dependencies(localization_velocity_gate diagnostic_msgs geometry_msgs rclcpp)
+
 add_executable(scan_to_map_odometry_node src/scan_to_map_odometry_node.cpp)
 target_compile_features(scan_to_map_odometry_node PUBLIC cxx_std_17)
 target_compile_options(
@@ -255,7 +259,7 @@ install(
 )
 
 install(
-  TARGETS point_cloud_preprocessor_node scan_to_map_odometry_node
+  TARGETS point_cloud_preprocessor_node scan_to_map_odometry_node localization_velocity_gate
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 

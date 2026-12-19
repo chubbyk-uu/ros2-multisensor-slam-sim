@@ -104,6 +104,11 @@ def generate_launch_description():
                 description="Right drive-wheel friction coefficient.",
             ),
             DeclareLaunchArgument("initial_pose_x", default_value="0.0"),
+            DeclareLaunchArgument("spawn_x", default_value="0.0"),
+            DeclareLaunchArgument("spawn_y", default_value="0.0"),
+            DeclareLaunchArgument("spawn_yaw", default_value="0.0"),
+            DeclareLaunchArgument("set_initial_pose", default_value="true"),
+            DeclareLaunchArgument("global_particles", default_value="15000"),
             DeclareLaunchArgument("initial_pose_y", default_value="0.0"),
             DeclareLaunchArgument("initial_pose_yaw", default_value="0.0"),
             SetEnvironmentVariable(
@@ -123,6 +128,9 @@ def generate_launch_description():
                         PythonLaunchDescriptionSource(simulation_launch),
                         launch_arguments={
                             "world": world,
+                            "spawn_x": LaunchConfiguration("spawn_x"),
+                            "spawn_y": LaunchConfiguration("spawn_y"),
+                            "spawn_yaw": LaunchConfiguration("spawn_yaw"),
                             "world_name": LaunchConfiguration("world_name"),
                             "gui": gui,
                             "rviz": "false",
@@ -139,6 +147,8 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(navigation_launch),
                 launch_arguments={
                     "map": map_yaml,
+                    "set_initial_pose": LaunchConfiguration("set_initial_pose"),
+                    "global_particles": LaunchConfiguration("global_particles"),
                     "use_sim_time": "true",
                     "use_rviz": use_rviz,
                     "initial_pose_x": initial_pose_x,

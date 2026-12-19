@@ -6,9 +6,12 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.actions import GroupAction
 from launch.actions import IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import EqualsSubstitution
 from launch.substitutions import LaunchConfiguration
 from launch.substitutions import PathJoinSubstitution
+from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -78,11 +81,13 @@ def generate_launch_description():
             "params_file": LaunchConfiguration("slam_params_file"),
             "use_sim_time": "true",
             "mode": LaunchConfiguration("mode"),
+            "initialization": LaunchConfiguration("initialization"),
             "snapshot_path": LaunchConfiguration("snapshot_path"),
             "load_snapshot": LaunchConfiguration("load_snapshot"),
             "save_on_shutdown": LaunchConfiguration("save_on_shutdown"),
         }.items(),
     )
+    localization = EqualsSubstitution(LaunchConfiguration("mode"), "localization")
     navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             package_launch(
@@ -95,6 +100,7 @@ def generate_launch_description():
             "use_rviz": LaunchConfiguration("rviz"),
             "rviz_config": LaunchConfiguration("rviz_config"),
             "map_topic": "/map",
+            "localization_guard": localization,
             "lidar_topic": "/lidar_3d/points",
             "autostart": LaunchConfiguration("nav2_autostart"),
         }.items(),
@@ -130,6 +136,7 @@ def generate_launch_description():
                 "nav2_params_file", default_value=default_nav2_parameters
             ),
             DeclareLaunchArgument("mode", default_value="mapping"),
+            DeclareLaunchArgument("initialization", default_value="resume"),
             DeclareLaunchArgument(
                 "snapshot_path", default_value=default_snapshot
             ),
@@ -144,6 +151,12 @@ def generate_launch_description():
             ),
             GroupAction(scoped=True, actions=[simulation]),
             GroupAction(scoped=True, actions=[front_end]),
+            Node(
+                package="slam_robot_slam_3d",
+                executable="localization_velocity_gate",
+                condition=IfCondition(localization),
+                parameters=[LaunchConfiguration("slam_params_file"), {"use_sim_time": True}],
+            ),
             navigation,
         ]
     )

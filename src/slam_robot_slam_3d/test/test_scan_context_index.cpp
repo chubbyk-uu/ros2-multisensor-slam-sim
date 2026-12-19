@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include "slam_robot_slam_3d/scan_context_index.hpp"
+#include "slam_robot_slam_3d/global_localizer.hpp"
 
 namespace slam_robot_slam_3d
 {
@@ -59,6 +60,48 @@ TEST(ScanContextIndex, RetrievesDistantHistoricalPlaceAndEstimatesYaw)
   EXPECT_EQ(index.lastQueryDiagnostics().eligible_candidates, 1U);
   EXPECT_EQ(index.lastQueryDiagnostics().accepted_candidates, 1U);
   EXPECT_EQ(index.lastQueryDiagnostics().descriptor_rejections, 0U);
+}
+
+TEST(ScanContextIndex, GlobalLookupIsReadOnlyAndPredictsSensorToMapYaw)
+{
+  ScanContextIndex index({});
+  index.addAndQuery(makeKeyframe(0U, 0.0, 0.0, 0.02));
+  const auto results = index.queryMap(makeKeyframe(0U, 0.0, 0.0, 0.02 - M_PI_2));
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_NEAR(results.front().predicted_yaw, M_PI_2, 0.01);
+  EXPECT_EQ(index.size(), 1U);
+  EXPECT_EQ(index.lastQueryDiagnostics().eligible_candidates, 0U);
+}
+
+TEST(GlobalLocalization, RejectsDuplicateRoomsAndGroundOnlyScans)
+{
+  auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
+  for (int i = -20; i <= 20; ++i) {
+    for (int j = 0; j <= 12; ++j) {
+      cloud->push_back(pcl::PointXYZI(2.0F, 0.1F * i, 0.1F * j, 1.0F));
+      cloud->push_back(pcl::PointXYZI(0.1F * i, -2.0F, 0.1F * j, 1.0F));
+    }
+  }
+  GlobalKeyframe frame;
+  frame.registration_scan = cloud;
+  ScanContextIndex index({});
+  index.addAndQuery(frame);
+  std::vector<Eigen::Isometry3d> poses{Eigen::Isometry3d::Identity()};
+  auto map = *cloud;
+  auto result = localizeGlobally(frame, index, poses, map, {}, {});
+  ASSERT_TRUE(result.base_pose);
+  EXPECT_LT(result.base_pose->translation().norm(), 0.05);
+  for (auto p : *cloud) {
+    p.x += 10;
+    map.push_back(p);
+  }
+  result = localizeGlobally(frame, index, poses, map, {}, {});
+  EXPECT_FALSE(result.base_pose);
+  EXPECT_GT(result.alternate_score, 0.90);
+  for (auto & p : *cloud) {
+    p.z = 0;
+  }
+  EXPECT_FALSE(localizeGlobally(frame, index, poses, map, {}, {}).base_pose);
 }
 
 TEST(ScanContextIndex, AcceptsScaledAndPartiallyOccludedRevisit)

@@ -49,6 +49,10 @@ def launch_navigation(context):
     regulated_pursuit = IfCondition(LaunchConfiguration("regulated_pursuit")).evaluate(context)
     responsive_replanning = IfCondition(LaunchConfiguration("responsive_replanning"))
     response_params = {}
+    if IfCondition(LaunchConfiguration("localization_guard")).evaluate(context):
+        response_params["collision_monitor.ros__parameters.cmd_vel_out_topic"] = (
+            "/custom_slam_3d/navigation_cmd_vel"
+        )
     if forward_speed:
         speed = float(forward_speed)
         if not math.isfinite(speed) or speed <= 0.0:
@@ -179,5 +183,6 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument("responsive_replanning", default_value="false"),
         DeclareLaunchArgument("regulated_pursuit", default_value="false"),
+        DeclareLaunchArgument("localization_guard", default_value="false"),
         OpaqueFunction(function=launch_navigation),
     ])

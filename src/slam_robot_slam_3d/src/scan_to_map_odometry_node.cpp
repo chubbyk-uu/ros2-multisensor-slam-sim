@@ -18,6 +18,7 @@
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_msgs/msg/key_value.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <pcl/common/transforms.h>
@@ -33,7 +34,9 @@
 #include <tf2_ros/transform_broadcaster.h>
 
 #include "slam_robot_slam_3d/local_submap.hpp"
+#include "slam_robot_slam_3d/localization_state.hpp"
 #include "slam_robot_slam_3d/global_keyframe_map.hpp"
+#include "slam_robot_slam_3d/global_localizer.hpp"
 #include "slam_robot_slam_3d/global_map_pose_selector.hpp"
 #include "slam_robot_slam_3d/global_point_cloud_map.hpp"
 #include "slam_robot_slam_3d/height_aware_occupancy_grid.hpp"
@@ -185,6 +188,26 @@ public:
     transform_tolerance_ = declare_parameter<double>(
       "pose_graph.transform_tolerance", 0.1);
     operation_mode_ = declare_parameter<std::string>("persistence.mode", "mapping");
+    initialization_ = declare_parameter<std::string>("localization.initialization", "resume");
+    if (initialization_ != "resume" && initialization_ != "manual" &&
+      initialization_ != "global")
+    {
+      throw std::invalid_argument("invalid localization.initialization");
+    }
+    search_.minimum_overlap = declare_parameter<double>("localization.minimum_overlap", 0.65);
+    search_.ambiguity_margin = declare_parameter<double>("localization.ambiguity_margin", 0.06);
+    search_.minimum_height = declare_parameter<double>("localization.minimum_height", 0.12);
+    search_.inlier_distance = declare_parameter<double>("localization.inlier_distance", 0.15);
+    search_.verification_candidates = declare_parameter<int>(
+      "localization.verification_candidates", 5);
+    if (!(search_.minimum_overlap > 0 && search_.minimum_overlap <= 1 &&
+      search_.ambiguity_margin > 0 && search_.ambiguity_margin < 1 &&
+      search_.minimum_height > 0 && std::isfinite(search_.minimum_height) &&
+      search_.inlier_distance > 0 && search_.inlier_distance <= 0.5 &&
+      search_.verification_candidates >= 2 && search_.verification_candidates <= 50))
+    {
+      throw std::invalid_argument("invalid global localization parameters");
+    }
     snapshot_path_ = declare_parameter<std::string>("persistence.snapshot_path", "");
     const bool load_snapshot = declare_parameter<bool>("persistence.load_snapshot", false);
     save_snapshot_on_shutdown_ = declare_parameter<bool>(
@@ -205,6 +228,8 @@ public:
       "front_end.maximum_pending_clouds", 5);
     const auto failure_limit = declare_parameter<int>(
       "front_end.maximum_consecutive_match_failures", 5);
+    localization_.emplace(
+      declare_parameter<int>("localization.confirmations", 3), failure_limit);
     const auto pending_loop_keyframe_limit = declare_parameter<int>(
       "loop_closure.maximum_pending_keyframes", 100);
     const auto global_map_keyframe_interval = declare_parameter<int>(
@@ -324,6 +349,30 @@ public:
     if (load_snapshot) {
       restoreSnapshot();
     }
+    if (operation_mode_ == "localization") {
+      waiting_for_pose_ = initialization_ != "resume";
+      initial_pose_subscription_ = create_subscription<InitialPose>(
+        "/initialpose", 1, [this](InitialPose::ConstSharedPtr msg) {
+          try {
+            const auto pose = poseToEigen(msg->pose.pose);
+            const auto planar = planarPose(pose);
+            if (msg->header.frame_id != map_frame_ ||
+            !pose.matrix().isApprox(planar.matrix(), 1.0e-5))
+            {
+              throw std::invalid_argument("expected a planar pose in the map frame");
+            }
+            pending_clouds_.clear();
+            ++pose_generation_;
+            estimated_base_pose_ = planar;
+            initialized_ = false;
+            waiting_for_pose_ = false;
+            localization_->reset();
+            RCLCPP_INFO(get_logger(), "Verifying manual localization estimate");
+          } catch (const std::exception & error) {
+            RCLCPP_WARN(get_logger(), "Rejected /initialpose: %s", error.what());
+          }
+        });
+    }
     // This is intentionally wall-clock scheduled: a finite rosbag stops
     // advancing /clock before the last background batches finish.  It only
     // drives bounded reconstruction work and never stamps sensor data.
@@ -383,6 +432,10 @@ public:
 
   ~ScanToMapOdometryNode() override
   {
+    // The global worker reads the immutable localization map and index.
+    if (search_future_.valid()) {
+      search_future_.wait();
+    }
     if (operation_mode_ != "mapping" || !save_snapshot_on_shutdown_ ||
       snapshot_path_.empty() || global_keyframes_.size() == 0U)
     {
@@ -662,6 +715,50 @@ private:
     processPendingClouds();
   }
 
+  void updateGlobalSearch(
+    const pcl::PointCloud<pcl::PointXYZI> & scan,
+    const Eigen::Isometry3d & base_to_lidar, const Eigen::Isometry3d & odom_pose)
+  {
+    if (search_future_.valid()) {
+      if (search_future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return;
+      }
+      const auto result = search_future_.get();
+      if (waiting_for_pose_ && search_generation_ == pose_generation_) {
+        RCLCPP_INFO(
+          get_logger(), "Global search: proposals=%zu verified=%zu "
+          "best=%.3f (%.2f,%.2f,%.2f) next=%.3f (%.2f,%.2f,%.2f) %s",
+          result.proposals, result.verified, result.best_score,
+          result.best.x(), result.best.y(), result.best.z(), result.alternate_score,
+          result.alternate.x(), result.alternate.y(), result.alternate.z(),
+          result.base_pose ? "verifying" : "unresolved");
+        if (result.base_pose) {
+          estimated_base_pose_ = planarPose(
+            *result.base_pose * search_odom_.inverse() * odom_pose);
+          last_odom_pose_ = odom_pose;
+          waiting_for_pose_ = false;
+          localization_->reset();
+          return;
+        }
+      }
+    }
+    if (!waiting_for_pose_ || std::chrono::steady_clock::now() < next_search_) {
+      return;
+    }
+    next_search_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    search_generation_ = pose_generation_;
+    search_odom_ = odom_pose;
+    GlobalKeyframe query;
+    query.registration_scan = scan.makeShared();
+    query.base_to_sensor = base_to_lidar;
+    const auto parameters = matcher_.parameters();
+    search_future_ = std::async(std::launch::async, [this, query, parameters]() {
+          return localizeGlobally(
+          query, scan_context_index_, optimized_global_base_poses_, local_submap_.cloud(),
+          parameters, search_);
+      });
+  }
+
   void processCloud(
     const sensor_msgs::msg::PointCloud2::SharedPtr & message,
     const nav_msgs::msg::Odometry & odometry)
@@ -686,6 +783,9 @@ private:
       }
       latest_occupancy_input_points_ = occupancy_input_scan.size();
       latest_registration_points_ = registration_scan.size();
+      if (operation_mode_ == "localization" && initialization_ == "global") {
+        updateGlobalSearch(registration_scan, base_to_lidar, odom_pose);
+      }
       if (!initialized_ && snapshot_loaded_) {
         last_odom_pose_ = odom_pose;
         map_from_odom_ = planarPose(estimated_base_pose_ * odom_pose.inverse());
@@ -718,13 +818,28 @@ private:
       }
       const Eigen::Isometry3d predicted_lidar_pose =
         predicted_base_pose * base_to_lidar;
-      const auto match_result = matcher_.match(
-        registration_scan, local_submap_.cloud(), local_submap_.version(),
-        predicted_lidar_pose);
+      ScanToMapResult match_result;
+      if (!waiting_for_pose_) {
+        match_result = matcher_.match(
+          registration_scan, local_submap_.cloud(), local_submap_.version(),
+          predicted_lidar_pose);
+        if (operation_mode_ == "localization" && match_result.success() &&
+          match_result.correspondence_count < search_.minimum_overlap * registration_scan.size())
+        {
+          match_result.status = ScanToMapStatus::kInsufficientCorrespondences;
+        }
+      }
 
       Eigen::Isometry3d lidar_pose = predicted_lidar_pose;
       bool keyframe_added = false;
       bool submap_reinitialized = false;
+      if (operation_mode_ == "localization" && !waiting_for_pose_) {
+        localization_->observe(match_result.success());
+        if (localization_->lost() && initialization_ == "global") {
+          waiting_for_pose_ = true;
+          RCLCPP_WARN(get_logger(), "Localization lost; restarting global search");
+        }
+      }
       if (match_result.success()) {
         (void)match_failure_recovery_->observe(ScanToMapStatus::kSuccess);
         estimated_base_pose_ = match_result.pose * base_to_lidar.inverse();
@@ -814,6 +929,14 @@ private:
       }
     }
     const double yaw_variance = pose_covariance(5, 5);
+    // A predicted pose while searching (often the snapshot's last pose)
+    // is not an observation. Keep diagnostics alive without advertising it.
+    if (operation_mode_ == "localization" && !localization_->tracking()) {
+      publishDiagnostics(
+        input_message.header, match_result, keyframe_added,
+        submap_reinitialized, translation_covariance, yaw_variance, started);
+      return;
+    }
     odometry_publisher_->publish(odometry);
     if (publish_map_to_odom_tf_) {
       geometry_msgs::msg::TransformStamped map_to_odom;
@@ -1472,7 +1595,13 @@ private:
       "keyframe_added", keyframe_added ? "true" : "false"));
     status.values.push_back(makeValue(
       "consecutive_match_failures",
-      std::to_string(match_failure_recovery_->consecutiveFailures())));
+      std::to_string(operation_mode_ == "localization" ?
+      localization_->failures() : match_failure_recovery_->consecutiveFailures())));
+    if (operation_mode_ == "localization") {
+      status.values.push_back(makeValue(
+        "localization_state", waiting_for_pose_ && !localization_->lost() ?
+          (initialization_ == "global" ? "searching" : "waiting") : localization_->label()));
+    }
     status.values.push_back(makeValue(
       "submap_reinitializations",
       std::to_string(match_failure_recovery_->reinitializationCount())));
@@ -1707,6 +1836,17 @@ private:
   std::int8_t occupancy_grid_occupied_minimum_{65};
   OccupancyProjectionContract occupancy_projection_contract_;
   std::unique_ptr<MatchFailureRecovery> match_failure_recovery_;
+  std::optional<LocalizationState> localization_;
+  using InitialPose = geometry_msgs::msg::PoseWithCovarianceStamped;
+  rclcpp::Subscription<InitialPose>::SharedPtr initial_pose_subscription_;
+  std::string initialization_;
+  bool waiting_for_pose_{false};
+  GlobalSearchParameters search_;
+  std::future<GlobalSearchResult> search_future_;
+  std::size_t pose_generation_{0U};
+  std::size_t search_generation_{0U};
+  Eigen::Isometry3d search_odom_{Eigen::Isometry3d::Identity()};
+  std::chrono::steady_clock::time_point next_search_{};
   bool initialized_{false};
   Eigen::Isometry3d estimated_base_pose_{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d last_odom_pose_{Eigen::Isometry3d::Identity()};

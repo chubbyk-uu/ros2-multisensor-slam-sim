@@ -4,7 +4,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import IfElseSubstitution, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 from nav2_common.launch import RewrittenYaml
 
@@ -40,15 +40,35 @@ def generate_launch_description():
     initial_pose_x = LaunchConfiguration("initial_pose_x")
     initial_pose_y = LaunchConfiguration("initial_pose_y")
     initial_pose_yaw = LaunchConfiguration("initial_pose_yaw")
+    # Only unknown-start runs need a denser uniform prior. Keep user-supplied
+    # particle settings intact for normal known-pose navigation.
+    amcl_source = IfElseSubstitution(
+        LaunchConfiguration("set_initial_pose"),
+        if_value=params_file,
+        else_value=RewrittenYaml(
+            source_file=params_file,
+            param_rewrites={
+                "amcl.ros__parameters.laser_model_type": "beam",
+                "amcl.ros__parameters.max_particles": LaunchConfiguration(
+                    "global_particles"
+                ),
+            },
+            convert_types=True,
+        ),
+    )
 
     # Start from the Nav2 Jazzy official configuration and only adapt values
     # that depend on this robot's frames, footprint, sensor, and spawn pose.
     configured_params = RewrittenYaml(
-        source_file=params_file,
+        source_file=amcl_source,
         param_rewrites={
             "amcl.ros__parameters.laser_max_range": "12.0",
-            "amcl.ros__parameters.max_beams": "120",
-            "amcl.ros__parameters.set_initial_pose": "true",
+            "amcl.ros__parameters.max_beams": IfElseSubstitution(
+                LaunchConfiguration("set_initial_pose"), if_value="120", else_value="60"
+            ),
+            "amcl.ros__parameters.set_initial_pose": LaunchConfiguration(
+                "set_initial_pose"
+            ),
             "amcl.ros__parameters.always_reset_initial_pose": "true",
             "amcl.ros__parameters.initial_pose.x": initial_pose_x,
             "amcl.ros__parameters.initial_pose.y": initial_pose_y,
@@ -121,6 +141,11 @@ def generate_launch_description():
                     "Use the official composed Nav2 bringup; disabled by default "
                     "for reliable interactive shutdown."
                 ),
+            ),
+            DeclareLaunchArgument("global_particles", default_value="15000"),
+            DeclareLaunchArgument(
+                "set_initial_pose", default_value="true",
+                description="Seed AMCL with a known pose; false for global localization.",
             ),
             DeclareLaunchArgument(
                 "initial_pose_x",

@@ -56,6 +56,8 @@ public:
 
   std::vector<ScanContextCandidate> addAndQuery(
     const GlobalKeyframe & keyframe);
+  // Localization is not loop closure: even the last keyframe is eligible.
+  std::vector<ScanContextCandidate> queryMap(const GlobalKeyframe & scan) const;
   std::size_t size() const;
   const ScanContextQueryDiagnostics & lastQueryDiagnostics() const;
 
@@ -74,7 +76,8 @@ private:
   };
 
   Descriptor makeDescriptor(const GlobalKeyframe & keyframe) const;
-  std::vector<ScanContextCandidate> query(const Entry & current);
+  std::vector<ScanContextCandidate> query(
+    const Entry & current, ScanContextQueryDiagnostics & diagnostics, bool global) const;
   void validateParameters() const;
 
   ScanContextParameters parameters_;
