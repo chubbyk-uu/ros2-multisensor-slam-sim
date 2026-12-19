@@ -725,6 +725,8 @@ private:
       }
       const auto result = search_future_.get();
       if (waiting_for_pose_ && search_generation_ == pose_generation_) {
+        ++completed_searches_;
+        last_search_ = result;
         RCLCPP_INFO(
           get_logger(), "Global search: proposals=%zu verified=%zu "
           "best=%.3f (%.2f,%.2f,%.2f) next=%.3f (%.2f,%.2f,%.2f) %s",
@@ -1601,6 +1603,28 @@ private:
       status.values.push_back(makeValue(
         "localization_state", waiting_for_pose_ && !localization_->lost() ?
           (initialization_ == "global" ? "searching" : "waiting") : localization_->label()));
+      if (initialization_ == "global") {
+        // Count completed searches, not the repeated 10 Hz status messages.
+        status.values.push_back(makeValue(
+          "global_search_count", std::to_string(completed_searches_)));
+        if (completed_searches_ > 0U) {
+          const auto & result = last_search_;
+          const bool ambiguous = !result.base_pose &&
+            result.best_score >= search_.minimum_overlap && result.alternate_score > 0.0;
+          status.values.push_back(makeValue(
+            "global_search_result", result.base_pose ? "candidate" :
+              (ambiguous ? "ambiguous" : "insufficient")));
+          status.values.push_back(makeValue(
+            "global_search_best_score", std::to_string(result.best_score)));
+          status.values.push_back(makeValue(
+            "global_search_alternate_score", std::to_string(result.alternate_score)));
+          if (result.alternate_score > 0.0) {
+            status.values.push_back(makeValue(
+              "global_search_separation_m",
+              std::to_string((result.best - result.alternate).head<2>().norm())));
+          }
+        }
+      }
     }
     status.values.push_back(makeValue(
       "submap_reinitializations",
@@ -1842,6 +1866,8 @@ private:
   std::string initialization_;
   bool waiting_for_pose_{false};
   GlobalSearchParameters search_;
+  std::size_t completed_searches_{0U};
+  GlobalSearchResult last_search_;
   std::future<GlobalSearchResult> search_future_;
   std::size_t pose_generation_{0U};
   std::size_t search_generation_{0U};

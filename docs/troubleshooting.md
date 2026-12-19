@@ -105,6 +105,9 @@ RViz 配色问题。
 - **地图上看不到小车，或小车不动**：按[定位状态说明](3d-workflows.md#快照重定位)
   查看 `localization_state`。小车还没确定位置时，程序会暂停导航。如果长时间找不到
   位置，先确认地图和仿真世界一致，再用 RViz 的 **2D Pose Estimate** 指定大致位置。
+- **一直显示 `searching`**：若 `global_search_count` 持续增加，且
+  `global_search_result` 反复显示 `ambiguous`，说明小车分不清两个相似的位置。
+  这时需要你在 RViz 指出它所在的房间。详见[搜索诊断](3d-workflows.md#自动定位怎样区分相似的位置)。
 - **担心覆盖旧地图**：查看已有地图时请用只读模式。要另外建图，启动前用
   `snapshot_path` 指定新文件。它与 RTAB-Map 的数据库是两个不同的文件。
 

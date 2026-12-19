@@ -3,6 +3,7 @@ project(slam_robot_navigation)
 
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
+find_package(behaviortree_cpp REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav2_msgs REQUIRED)
@@ -14,6 +15,13 @@ find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(visualization_msgs REQUIRED)
+
+add_library(slam_wait_for_localization_bt_node SHARED src/wait_for_localization.cpp)
+target_compile_features(slam_wait_for_localization_bt_node PUBLIC cxx_std_17)
+target_compile_definitions(slam_wait_for_localization_bt_node PRIVATE BT_PLUGIN_EXPORT)
+ament_target_dependencies(slam_wait_for_localization_bt_node
+  behaviortree_cpp diagnostic_msgs rclcpp)
+install(TARGETS slam_wait_for_localization_bt_node LIBRARY DESTINATION lib)
 
 add_library(frontier_detector src/frontier_detector.cpp)
 target_compile_features(frontier_detector PUBLIC cxx_std_17)
@@ -80,6 +88,14 @@ if(BUILD_TESTING)
   set(ament_cmake_flake8_FOUND TRUE)
   set(ament_cmake_xmllint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  ament_add_gtest(test_wait_for_localization test/test_wait_for_localization.cpp)
+  add_dependencies(test_wait_for_localization slam_wait_for_localization_bt_node)
+  target_compile_features(test_wait_for_localization PUBLIC cxx_std_17)
+  target_compile_definitions(test_wait_for_localization PRIVATE
+    PLUGIN_PATH="$<TARGET_FILE:slam_wait_for_localization_bt_node>")
+  ament_target_dependencies(test_wait_for_localization
+    behaviortree_cpp diagnostic_msgs rclcpp)
 
   ament_add_gtest(test_frontier_detector test/test_frontier_detector.cpp)
   target_link_libraries(test_frontier_detector frontier_detector)

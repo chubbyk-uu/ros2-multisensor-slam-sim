@@ -1,0 +1,181 @@
+{
+  "world": "twin_rooms.sdf",
+  "mode": "global",
+  "ambiguity_margin": 0.06,
+  "minimum_overlap": 0.65,
+  "notes": "Each scene was mapped independently. In the symmetric case only, position and TF error measurements follow a manual hint after four ambiguous searches. gate_samples counts output commands during the upstream velocity challenge, not injected inputs.",
+  "runs": [
+    {
+      "symmetric": true,
+      "world_sha256": "f98292f554d4a65fdc7d7a789ae05c2fdcce93fb8b791ae82cf94bdc9b9754ff",
+      "mapping": {
+        "passed": true,
+        "keyframes": 29,
+        "end_error_m": 0.011699128661235899,
+        "end_yaw_deg": 0.011469340575447027
+      },
+      "snapshot_sha256": "e74785ed40e5f3a26253d445038da3e4a1eb13aea4320a9be71c73f1e79e7736",
+      "west": {
+        "gate_samples": 38,
+        "held_scans": 60,
+        "zero_commands": 259,
+        "passed": true,
+        "samples": 33,
+        "tail_samples": 31,
+        "position_m": 0.0011530621959628489,
+        "yaw_deg": 0.018765972805301793,
+        "map_tf": {
+          "passed": true,
+          "samples": 32,
+          "tail_samples": 31,
+          "position_m": 0.0012109807449093852,
+          "yaw_deg": 0.02142912831572275
+        },
+        "spawn": [
+          0.25,
+          0.15,
+          0.45
+        ],
+        "searches": [
+          {
+            "result": "ambiguous",
+            "best": 0.956915,
+            "next": 0.920554,
+            "separation_m": 7.503363
+          },
+          {
+            "result": "ambiguous",
+            "best": 0.954536,
+            "next": 0.919322,
+            "separation_m": 7.504436
+          },
+          {
+            "result": "ambiguous",
+            "best": 0.954898,
+            "next": 0.919051,
+            "separation_m": 7.503655
+          },
+          {
+            "result": "ambiguous",
+            "best": 0.956304,
+            "next": 0.921053,
+            "separation_m": 7.503096
+          }
+        ]
+      },
+      "east": {
+        "gate_samples": 38,
+        "held_scans": 65,
+        "zero_commands": 250,
+        "passed": true,
+        "samples": 33,
+        "tail_samples": 31,
+        "position_m": 0.0036653850903360556,
+        "yaw_deg": 0.02446964332324918,
+        "map_tf": {
+          "passed": true,
+          "samples": 32,
+          "tail_samples": 31,
+          "position_m": 0.0036653850903360556,
+          "yaw_deg": 0.024589960128063373
+        },
+        "spawn": [
+          7.75,
+          -0.15,
+          -2.691592653589793
+        ],
+        "searches": [
+          {
+            "result": "ambiguous",
+            "best": 0.955371,
+            "next": 0.919055,
+            "separation_m": 7.503939
+          },
+          {
+            "result": "ambiguous",
+            "best": 0.955513,
+            "next": 0.919258,
+            "separation_m": 7.505076
+          },
+          {
+            "result": "ambiguous",
+            "best": 0.955661,
+            "next": 0.920433,
+            "separation_m": 7.503905
+          },
+          {
+            "result": "ambiguous",
+            "best": 0.95602,
+            "next": 0.918409,
+            "separation_m": 7.5035
+          }
+        ]
+      }
+    },
+    {
+      "symmetric": false,
+      "world_sha256": "cd2770320f68b3477d6dbd3f9c0c8ee769b002d5fd7ffc6099f6d7e6bf9ccd00",
+      "mapping": {
+        "passed": true,
+        "keyframes": 30,
+        "end_error_m": 0.009458197427979683,
+        "end_yaw_deg": 0.023299993170715478
+      },
+      "snapshot_sha256": "ddbd823ff53e59cb983ea02d340d1af29bd3ca8b7bd133c6ed61af09f8d5aeea",
+      "west": {
+        "passed": true,
+        "samples": 34,
+        "tail_samples": 31,
+        "position_m": 0.0008420856832517942,
+        "yaw_deg": 0.012109782123515149,
+        "map_tf": {
+          "passed": true,
+          "samples": 33,
+          "tail_samples": 31,
+          "position_m": 0.0008420856873448736,
+          "yaw_deg": 0.02064458036425461
+        },
+        "spawn": [
+          0.25,
+          0.15,
+          0.45
+        ],
+        "searches": [
+          {
+            "result": "candidate",
+            "best": 0.953276,
+            "next": 0.632424,
+            "separation_m": 7.503074
+          }
+        ]
+      },
+      "east": {
+        "passed": true,
+        "samples": 34,
+        "tail_samples": 31,
+        "position_m": 0.00470572772899026,
+        "yaw_deg": 0.045700821061811024,
+        "map_tf": {
+          "passed": true,
+          "samples": 33,
+          "tail_samples": 31,
+          "position_m": 0.004705727730510459,
+          "yaw_deg": 0.0463825569313748
+        },
+        "spawn": [
+          7.75,
+          -0.15,
+          -2.691592653589793
+        ],
+        "searches": [
+          {
+            "result": "candidate",
+            "best": 0.916596,
+            "next": 0.597624,
+            "separation_m": 7.501516
+          }
+        ]
+      }
+    }
+  ]
+}

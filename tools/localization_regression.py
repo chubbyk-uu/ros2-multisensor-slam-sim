@@ -12,12 +12,15 @@ import runpy
 import subprocess
 import time
 
+from action_msgs.msg import GoalStatus
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from lifecycle_msgs.msg import State
 from lifecycle_msgs.srv import GetState
-from nav2_msgs.action import Spin
-from nav_msgs.msg import Odometry
+from nav2_msgs.action import NavigateToPose, Spin
+from nav2_msgs.msg import CollisionMonitorState
+from nav_msgs.msg import Odometry, Path as NavPath
+from navigation_recovery import evaluate_route, valid_plan
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -72,7 +75,7 @@ class Probe(Node):
     def __init__(self):
         super().__init__("localization_score", parameter_overrides=[
             Parameter("use_sim_time", value=True)])
-        self.truth = deque(maxlen=4000)
+        self.truth = deque(maxlen=16000)
         self.estimates = []
         self.create_subscription(
             Odometry, "/ground_truth/odom",
@@ -150,11 +153,27 @@ class Probe(Node):
         if not self.spin_until(lambda: commands and commands[-1][1] > 0.1 and self.truth,
                                min(deadline, time.monotonic() + 6)):
             raise RuntimeError("no Nav2 motion before teleport")
+        moved, displacement = self.teleport(target, deadline)
+        if not self.spin_until(lambda: states[-1][1] == "lost", min(deadline, moved + 3)):
+            raise RuntimeError("loss not detected")
+        lost = time.monotonic()
+        handle.result().cancel_goal_async()
+        if not self.spin_until(lambda: states[-1][1] == "tracking", deadline):
+            raise RuntimeError("did not reacquire")
+        stationary = [v for t, v in commands if moved + 0.35 < t < lost]
+        if not stationary or any(stationary):
+            raise RuntimeError("no confirmed stop during loss")
+        return {
+            "displacement_m": displacement, "loss_s": lost - moved,
+            "stopped_samples": len(stationary), "recovery_s": time.monotonic() - moved,
+        }
+
+    def teleport(self, target, deadline):
         before = self.truth[-1][1]
         t0 = time.monotonic()
         yaw = target["yaw"]
         request = ('name: "slam_robot", position: {'
-                   f'x: {target["x"]}, y: {target["y"]}, z: 0.03'
+                   f'x: {target["x"]}, y: {target["y"]}, z: {target["z"]}'
                    "}, orientation: {"
                    f"z: {math.sin(yaw / 2)}, w: {math.cos(yaw / 2)}" + "}")
         # Only the simulator receives this request, never the localizer.
@@ -170,22 +189,98 @@ class Probe(Node):
             raise RuntimeError("teleport not measured")
         moved = time.monotonic()
         displacement = error(before, self.truth[-1][1])[0]
-        if not self.spin_until(lambda: states[-1][1] == "lost", min(deadline, moved + 3)):
-            raise RuntimeError("loss not detected")
-        lost = time.monotonic()
-        handle.result().cancel_goal_async()
-        output, _ = proc.communicate(timeout=4)
+        if not self.spin_until(lambda: proc.poll() is not None, min(deadline, t0 + 6)):
+            proc.kill()
+            proc.wait()
+            raise RuntimeError("set_pose service timed out")
+        output, _ = proc.communicate()
         if proc.returncode or "true" not in output:
             raise RuntimeError("set_pose failed")
-        if not self.spin_until(lambda: states[-1][1] == "tracking", deadline):
-            raise RuntimeError("did not reacquire")
-        stationary = [v for t, v in commands if moved + 0.35 < t < lost]
-        if not stationary or any(stationary):
-            raise RuntimeError("no confirmed stop during loss")
-        return {
-            "displacement_m": displacement, "loss_s": lost - moved,
-            "stopped_samples": len(stationary), "recovery_s": time.monotonic() - moved,
-        }
+        return moved, displacement
+
+    def navigate(self, args, states, deadline):
+        plans, commands, interventions = [], [], []
+
+        def path(msg):
+            if msg.header.frame_id == "map" and len(msg.poses) > 1:
+                plans.append((stamp(msg), pose(msg.poses[0].pose), pose(msg.poses[-1].pose),
+                              time.monotonic()))
+
+        self.create_subscription(NavPath, "/plan", path, 20)
+        self.create_subscription(
+            Twist, "/cmd_vel", lambda m: commands.append(
+                (time.monotonic(), m.linear.x, m.angular.z)), 50)
+        monitor = self.create_subscription(
+            CollisionMonitorState, "/collision_monitor_state",
+            lambda m: interventions.append(m.action_type)
+            if m.action_type != CollisionMonitorState.DO_NOTHING else None, 10)
+        nav = ActionClient(self, NavigateToPose, "/navigate_to_pose")
+        ready = min(deadline, time.monotonic() + 30)
+        for node in ("planner_server", "controller_server", "bt_navigator", "collision_monitor"):
+            self.wait_active(node, ready)
+        if not self.spin_until(lambda: nav.server_is_ready() and monitor.get_publisher_count()
+                               and states[-1][1] == "tracking", ready):
+            raise RuntimeError("navigation not ready")
+
+        # The reference map was built at the world origin with zero heading.
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = "map"
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.orientation.w = 1.
+        start = self.truth[-1]
+        plans.clear()
+        commands.clear()
+        first = len(states)
+        request = nav.send_goal_async(goal)
+        if not self.spin_until(request.done, deadline) or not request.result().accepted:
+            raise RuntimeError("NavigateToPose not accepted")
+        result = request.result().get_result_async()
+        moved = None
+        try:
+            if args.kidnap:
+                def driving():
+                    return (plans and valid_plan(plans[0], start[1])
+                            and commands and commands[-1][1] > 0.10
+                            and error(start[1], self.truth[-1][1])[0] >= 0.8)
+
+                if not self.spin_until(lambda: driving() or result.done(),
+                                       min(deadline, time.monotonic() + 30)) or result.done():
+                    raise RuntimeError("no confirmed approach on original plan")
+                moved, _ = self.teleport(args.target, deadline)
+            if not self.spin_until(result.done, deadline):
+                raise RuntimeError("NavigateToPose timed out")
+        finally:
+            if not result.done():
+                request.result().cancel_goal_async()
+        status = result.result().status
+        completed = self.truth[-1][0]
+        if not self.spin_until(lambda: self.truth[-1][0] >= completed + 1.,
+                               min(deadline, time.monotonic() + 5)):
+            raise RuntimeError("no fresh ground truth after action result")
+        route = [row for row in self.truth if row[0] >= start[0]]
+        data = evaluate_route(args.world_path, route, states[first:], plans, commands, moved)
+        data.update(nav_status=status, collision_interventions=len(interventions),
+                    goal_id=bytes(request.result().goal_id.uuid).hex())
+        data["checks"].update(goal_succeeded=status == GoalStatus.STATUS_SUCCEEDED,
+                              monitor_available=monitor.get_publisher_count() > 0,
+                              monitor_clear=not interventions)
+        return data
+
+    @staticmethod
+    def map_poses(buffer, samples):
+        # Look up at scan time, not the future TF publication stamp.
+        transforms = []
+        for t, _ in samples:
+            try:
+                tr = buffer.lookup_transform(
+                    "map", "base_footprint", rclpy.time.Time(seconds=t)).transform
+            except tf2_ros.TransformException:
+                continue
+            p = PoseWithCovarianceStamped().pose.pose
+            p.position.x, p.position.y = tr.translation.x, tr.translation.y
+            p.orientation = tr.rotation
+            transforms.append((t, pose(p)))
+        return transforms
 
     def custom(self, args, deadline):
         start = time.monotonic()
@@ -196,7 +291,7 @@ class Probe(Node):
 
         def diagnostic(msg):
             values = {i.key: i.value for s in msg.status for i in s.values}
-            states.append((stamp(msg), values["localization_state"]))
+            states.append((stamp(msg), values["localization_state"], time.monotonic()))
 
         self.create_subscription(DiagnosticArray, "/custom_slam_3d/front_end_diagnostics",
                                  diagnostic, 10)
@@ -225,41 +320,35 @@ class Probe(Node):
             return {"passed": False, "reason": "tracking timeout", "last": states[-1:] or None}
         first_tracking = time.monotonic() - start
         injection = {}
-        if args.kidnap:
+        if args.kidnap or args.navigate:
             if not self.spin_until(lambda: self.truth and states[-1][0] in poses, deadline):
                 raise RuntimeError("no pre-teleport estimate")
             d, a = error(poses[states[-1][0]], self.truth[-1][1])
             if d > 0.20 or a > 5:
                 raise RuntimeError("wrong initial lock")
-            injection = self.kidnap(args.target, states, deadline)
+            if args.navigate:
+                injection = self.navigate(args, states, deadline)
+            else:
+                injection = self.kidnap(args.target, states, deadline)
         lock = states[-1][0]
-        self.spin_until(lambda: states[-1][0] - lock >= 3.2, deadline)
-        samples = [(t, poses[t]) for t, state in states
+        if not self.spin_until(lambda: states[-1][0] - lock >= 3.2, deadline):
+            raise RuntimeError("no stable final observation window")
+        samples = [(t, poses[t]) for t, state, _ in states
                    if t >= lock and state == "tracking" and t in poses]
-        # Score the transform actually consumed by Nav2, not the prior or
-        # the reported spawn. Look up at scan time, not future TF stamp.
-        transforms = []
-        for t, _ in samples:
-            try:
-                tr = buffer.lookup_transform(
-                    "map", "base_footprint", rclpy.time.Time(seconds=t)).transform
-            except tf2_ros.TransformException:
-                continue
-            p = PoseWithCovarianceStamped().pose.pose
-            p.position.x, p.position.y = tr.translation.x, tr.translation.y
-            p.orientation = tr.rotation
-            transforms.append((t, pose(p)))
+        transforms = self.map_poses(buffer, samples)
         report = score(transforms, self.truth)
         report.update(injection)
+        if args.navigate and not all(report["checks"].values()):
+            report.update(passed=False, reason="navigation checks failed")
         if (not transforms or states[-1][0] - transforms[-1][0] > 0.3
                 or any(d > 0.20 or a > 5.0 for d, a in (
                     error(estimate, min(self.truth, key=lambda row: abs(row[0] - t))[1])
                     for t, estimate in samples if self.truth))):
             report.update(passed=False, reason="missing TF or incorrect lock")
-        report["states"] = [s for i, (_, s) in enumerate(states)
+        report["states"] = [s for i, (_, s, _) in enumerate(states)
                             if not i or s != states[i - 1][1]]
         report["first_tracking_wall_s"] = round(first_tracking, 3)
-        if any(state != "tracking" for t, state in states if t >= lock):
+        if any(state != "tracking" for t, state, _ in states if t >= lock):
             report.update(passed=False, reason="unstable tracking")
         return report
 
@@ -286,6 +375,8 @@ def main():
     parser.add_argument("--mode", choices=["amcl", "manual", "global"], default="amcl")
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--kidnap", action="store_true")
+    parser.add_argument("--navigate", action="store_true",
+                        help="Send one NavigateToPose to the origin in slam_world")
     parser.add_argument("--hint", nargs=3, type=float)
     parser.add_argument("--world", default="slam_world",
                         choices=["structured_loop_3d", "slam_world", "large_warehouse"])
@@ -302,6 +393,9 @@ def main():
     if args.mode == "manual" and (args.runs != 1 or not args.hint):
         parser.error("manual requires --runs 1 and --hint X Y YAW")
     world = ROOT / f"src/slam_robot_gazebo/worlds/{args.world}.sdf"
+    args.world_path = world
+    if args.navigate and (args.mode != "global" or args.world != "slam_world"):
+        parser.error("--navigate requires --mode global --world slam_world")
     if args.kidnap and (args.runs != 1 or args.mode != "global"):
         parser.error("--kidnap requires --mode global --runs 1")
     sampling = json.loads(subprocess.check_output([
@@ -317,7 +411,7 @@ def main():
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     report = {
         "mode": args.mode, "sampling": sampling, "artifact_sha256": digest,
-        "hint": args.hint, "kidnap": args.kidnap, "case": args.case,
+        "hint": args.hint, "kidnap": args.kidnap, "navigate": args.navigate, "case": args.case,
         "world_sha256": hashlib.sha256(world.read_bytes()).hexdigest(),
         "results": results,
     }
@@ -336,13 +430,14 @@ def main():
             try:
                 rclpy.init()
                 probe = Probe()
+                budget = 120 if args.navigate else 60
                 try:
                     result = (probe.amcl(start + 60) if args.mode == "amcl"
-                              else probe.custom(args, start + 60))
+                              else probe.custom(args, start + budget))
                 except RuntimeError as exc:
                     result = {"passed": False, "reason": str(exc)}
                 result["wall_s"] = round(time.monotonic() - start, 2)
-                if proc.poll() is not None or result["wall_s"] > 60:
+                if proc.poll() is not None or result["wall_s"] > budget:
                     result.update(passed=False, reason="launch exited or timed out")
                 probe.destroy_node()
             finally:

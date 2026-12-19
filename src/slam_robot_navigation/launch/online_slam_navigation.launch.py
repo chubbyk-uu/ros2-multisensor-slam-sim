@@ -1,13 +1,22 @@
 import math
+from pathlib import Path
+import tempfile
+import xml.etree.ElementTree as ET
 
+from ament_index_python.packages import get_package_prefix, get_package_share_path
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (
+    AppendEnvironmentVariable, DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction,
+    RegisterEventHandler,
+)
 from launch.conditions import IfCondition
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from nav2_common.launch import RewrittenYaml
+import yaml
 
 
 # Nav2 uses `footprint` and ignores `robot_radius` whenever the polygon is not
@@ -33,6 +42,34 @@ VOXEL_RESOLUTION_Z = "0.03"
 VOXEL_COUNT_Z = "15"
 
 
+def guard_navigation_tree(params_file, directory):
+    """Wrap the selected Nav2 tree without copying its planning and recovery policy."""
+    params = yaml.safe_load(Path(params_file).read_text())
+    bt = params["bt_navigator"]["ros__parameters"]
+    plugins = bt.setdefault("plugin_lib_names", [])
+    plugin = "slam_wait_for_localization_bt_node"
+    if plugin not in plugins:
+        plugins.append(plugin)
+    key = "default_nav_to_pose_bt_xml"
+    source = bt.get(key) or (
+        get_package_share_path("nav2_bt_navigator") / "behavior_trees"
+        / "navigate_to_pose_w_replanning_and_recovery.xml"
+    )
+    xml = ET.parse(source)
+    root = xml.getroot()
+    tree = root.find(f"BehaviorTree[@ID='{root.get('main_tree_to_execute', 'MainTree')}']")
+    if tree is None or len(tree) != 1:
+        raise RuntimeError(f"Expected a single Nav2 tree root in {source}")
+    child = tree[0]
+    tree.remove(child)
+    ET.SubElement(tree, "WaitForLocalization", timeout="15.0").append(child)
+    bt[key] = str(directory / "guarded_navigate_to_pose.xml")
+    xml.write(bt[key])
+    output = directory / "navigation.yaml"
+    output.write_text(yaml.safe_dump(params))
+    return str(output)
+
+
 def launch_navigation(context):
     navigation_launch = PathJoinSubstitution(
         [FindPackageShare("nav2_bringup"), "launch", "navigation_launch.py"]
@@ -49,7 +86,8 @@ def launch_navigation(context):
     regulated_pursuit = IfCondition(LaunchConfiguration("regulated_pursuit")).evaluate(context)
     responsive_replanning = IfCondition(LaunchConfiguration("responsive_replanning"))
     response_params = {}
-    if IfCondition(LaunchConfiguration("localization_guard")).evaluate(context):
+    guarded = IfCondition(LaunchConfiguration("localization_guard")).evaluate(context)
+    if guarded:
         response_params["collision_monitor.ros__parameters.cmd_vel_out_topic"] = (
             "/custom_slam_3d/navigation_cmd_vel"
         )
@@ -138,7 +176,21 @@ def launch_navigation(context):
         convert_types=True,
     )
 
-    return [
+    actions = []
+    if guarded:
+        library_dir = Path(get_package_prefix("slam_robot_navigation")) / "lib"
+        if not (library_dir / "libslam_wait_for_localization_bt_node.so").is_file():
+            raise RuntimeError("Missing localization BT plugin; rebuild slam_robot_navigation")
+        actions.append(AppendEnvironmentVariable(
+            "LD_LIBRARY_PATH", str(library_dir), prepend=True))
+        # RewrittenYaml only converts scalar parameters, not plugin_lib_names (a list).
+        temporary = tempfile.TemporaryDirectory(prefix="slam_nav2_")
+        configured_params = guard_navigation_tree(
+            configured_params.perform(context), Path(temporary.name))
+        actions.append(RegisterEventHandler(OnShutdown(
+            on_shutdown=[OpaqueFunction(function=lambda _: temporary.cleanup())])))
+
+    return actions + [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(navigation_launch),
             launch_arguments={

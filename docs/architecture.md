@@ -88,7 +88,8 @@ RGB-D RTAB-Map 成熟链路
   /lidar_3d/points -> Nav2 全局障碍层 + 局部体素层 + 碰撞监视器
   只读定位：快照 + 末端位姿 / 手动初值 / 全局检索 -> GICP 多帧确认
     -> 跟踪时发布 map -> odom
-  只读导航：Nav2 Collision Monitor -> /custom_slam_3d/navigation_cmd_vel
+  只读导航：定位诊断 -> WaitForLocalization（暂停当前路线、保留 NavigateToPose 目标）
+    -> Nav2 重新规划与控制 -> Collision Monitor -> /custom_slam_3d/navigation_cmd_vel
     -> localization_velocity_gate（定位诊断 + 单调时钟看门狗）-> /cmd_vel
 
 在线自主探索
