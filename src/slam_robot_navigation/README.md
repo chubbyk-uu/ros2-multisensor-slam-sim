@@ -30,7 +30,8 @@ ros2 launch slam_robot_navigation navigation.launch.py \
 版本控制；随仓库分发的演示地图在 `maps/reference/`，尚未自己建图时可直接
 指向 `maps/reference/slam_map.yaml`。
 
-如果机器人不是从保存地图时的原点出生，可通过 RViz 的 `2D Pose Estimate` 重新设置初始位姿。
+已知大致位置时在 RViz 使用 `2D Pose Estimate`；未知位置时可关闭默认初值，
+再调用 AMCL 全局初始化服务。参数和操作见[2D 工作流](../../docs/2d-workflows.md#amcl-与-nav2-导航)。
 
 导航前应关闭键盘遥控节点，避免它与 Nav2 同时发布 `/cmd_vel`。官方默认到点位置容差为 `0.25 m`。
 
@@ -59,22 +60,8 @@ Collision Monitor 均进入最终 PASS/FAIL，而不再只是打印测量值。
 `0.760 m` 是机器人与 `0.60 m` 方箱的保守外接圆之和。四个行为门限的完整来源见
 [验证方法](../../docs/methodology.md#封路与动态障碍的判据)。
 
-2026-07-30 的无界面完整仿真回归结果为：9/9 个目标成功，总耗时
-`98.5 s`，最终剩余路径 `0.10 m`，返回原点的 AMCL 位置误差
-`0.107 m`，恢复次数和 Collision Monitor 触发次数均为 0。
-
-2026-08-05 使用自研 2D SLAM 经 Ctrl+C 自动保存的
-`242×202 @ 0.05 m` YAML/PGM 地图重复同一回归：9/9 个目标成功，总耗时
-`100.7 s`，最终剩余路径 `0.12 m`，返回原点的 AMCL 位置误差
-`0.122 m`，恢复次数和 Collision Monitor 触发次数均为 0。该结果同时验收了
-自研地图保存、Map Server 加载、地图原点、AMCL 定位和 Nav2 导航的完整链路。
-
-同日动态障碍物回归结果为：局部、全局代价地图均正确标记新箱体，路径
-由 `4.19 m` 重规划为约 `5.00 m`，机器人在 `18.5 s` 内成功到达；
-最近障碍距离为 `1.083 m`、最大绕行偏移为 `1.207 m`、终点 AMCL
-位置误差为 `0.173 m`，箱体随后成功自动删除。恢复次数和 Collision
-Monitor 触发次数均为 0，表示常规重规划已及时完成避障；完全封路后的
-恢复行为需要单独测试。
+历史多目标与动态障碍数据见[导航回归归档](../../docs/archive/2026-12-19-milestones.md#早期-2d-导航实测)；
+当前动态障碍与完全封路分别验收，见[判据与结果](../../docs/acceptance.md#动态障碍与完全封路)。
 
 代价地图话题的发布节拍不必等于内部更新频率：当前全局 `1 Hz` 更新 / `1 Hz` 发布
 组合在更新 tick 上量化后实测为 `0.5 Hz`，局部 `5 Hz` 更新 / `2 Hz` 发布实测为
@@ -109,6 +96,6 @@ transient-local `/frontier_explorer/complete`。`map_topic`、候选数、评分
 种子；但项目正式配置的区间宽度为 `0.0`，因此当前总是选择评分最高的可达候选，
 路线随机性由上层安全随机出生提供。完成时当前终端先显示醒目提示，快照保存成功后
 再次提示可以安全按 `Ctrl+C`；同样的状态以持久 `TEXT_VIEW_FACING` Marker 显示在
-RViz。Nav2 action server 在曾经就绪后失活或直接拒绝 goal 时属于运行故障：节点
-进入 `fault`、发布 ERROR 诊断和红色 `EXPLORATION ABORTED`，不拉黑候选、不发布
-完成消息，也不调用快照服务。
+RViz。Nav2 暂时不可用或拒绝目标时先重试；超过启动或运行宽限期后才进入
+`fault`，发出 ERROR 诊断和红色 `EXPLORATION ABORTED`，不宣告完成、不调用完成
+快照服务。故障分类与注入步骤见[排障说明](../../docs/troubleshooting.md#关闭-gazebo-后机器人不动规划线反复变化)。

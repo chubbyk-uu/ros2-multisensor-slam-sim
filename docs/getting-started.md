@@ -147,5 +147,6 @@ ros2 run tf2_ros tf2_echo base_link lidar_3d_link
 
 - [2D 建图、导航与自研 SLAM](2d-workflows.md)
 - [3D 建图、在线导航与验收](3d-workflows.md)
+- [自研 3D：首次生成 v5 快照、继续建图或只读定位](3d-workflows.md#自研快照保存与恢复)
 - [系统架构与 TF](architecture.md)
 - [常见问题](troubleshooting.md)

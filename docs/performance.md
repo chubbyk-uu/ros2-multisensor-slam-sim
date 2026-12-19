@@ -185,7 +185,7 @@ Gazebo–ROS 稠密点云转换与复制带来的吞吐竞争。因此 `/camera/
 RTAB-Map RGB-D 在线冒烟中，`rgbd_sync` 输出在 60 帧窗口为 `30.298 Hz`；采样到的
 单次 `RtabmapROS/TimeTotal` 为 `20.536 ms`、`TimeRtabmap` 为 `19.286 ms`、
 地图更新为 `10.361 ms`。这些数值只是一帧诊断快照，不是 P95 或资源验收，不能用来
-承诺长时间实时性；下一阶段固定输入回归必须记录完整分布。
+承诺长时间实时性。完整固定输入与在线统计见下文及[RGB-D 验收](acceptance.md#rtab-map-rgb-d-在线基线)。
 
 固定包录制采用 `10 Hz`，而非改变在线默认值。短窗口静止场景中，同一组合消息
 `zstd_fast` 为 `1.9 MiB / 11.596 s`，`zstd_small` 为 `447.4 KiB / 11.696 s`；

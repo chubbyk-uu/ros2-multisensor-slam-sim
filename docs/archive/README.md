@@ -5,6 +5,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
+| [2026-12-19-milestones.md](2026-12-19-milestones.md) | 重定位六步、3D 与 RGB-D 收尾、快照格式沿革及旧探索门限 |
 | [performance-chronicle.md](performance-chronicle.md) | 原逐日性能、验收、方法与故障记录，已由主题文档重新索引 |
 | [project-plan-history.md](project-plan-history.md) | 已完成阶段的详细任务清单与历史计划 |
 | [2026-07-30-review-remediation.md](2026-07-30-review-remediation.md) | 2D 工程审查整改主表，以及随后补充的审查历史 |

@@ -115,8 +115,8 @@ ros2 run slam_robot_slam_3d front_end_regression
 `occupancy_grid.maximum_obstacle_height` 的高度带重放射线，持续发布标准
 `/map` `nav_msgs/OccupancyGrid`；它保留未知空间，不把未观测的点云空洞误判为
 自由空间。当前高度带为 `0.05–0.45 m`，覆盖最高 `0.35 m` 的机器人及余量。
-局部前端坐标系仍为 `custom_slam_3d_odom`，回环后端成功优化后会发布唯一且
-可配置的标准 `map -> odom`（默认开启）；EKF 继续唯一发布
+局部前端坐标系仍为 `custom_slam_3d_odom`。建图时逐帧发布标准 `map -> odom`
+（可配置关闭），并应用已提交的全局修正；只读时等待定位确认。EKF 唯一发布
 `odom -> base_footprint`。
 该链路已有 Scan Context 检索、GICP 几何复核、后台 SE(2) 位姿图、全局点云和
 二维导航栅格。自研 Nav2 在线入口为：
@@ -128,46 +128,17 @@ ros2 launch slam_robot_slam_3d custom_3d_navigation_simulation.launch.py
 它不启动 RTAB-Map、Map Server 或 AMCL：自研 SLAM 独占 `map -> odom`，Nav2
 订阅 `/map`，局部代价地图继续订阅实时 `/lidar_3d/points` 高度带避障。
 
-自研状态默认原子保存到 `~/.ros/custom_slam_3d.snapshot`。版本 5 快照包含每个
-关键帧的注册/占据两份扫描、传感器外参、前端/轮速位姿、协方差、已提交回环约束
-和优化位姿；版本 1–4 不再兼容，加载时 FATAL 退出并要求重新建图。降级读取本可
-实现（旧文件的 `0.10 m` 点云同时充当两份即可），拒绝是因为不值得为个位数的存量
-快照维护兼容分支——**升级即作废全部已有快照**。快照不依赖
-启动目录，也不会提交到 Git。正常退出在线导航入口时自动保存：
+自研 SLAM 使用 **v5** 快照，默认路径 `~/.ros/custom_slam_3d.snapshot`。
+新建地图默认在退出时保存，可能替换已有文件。只用已有图导航时：
 
 ```bash
-# 新建地图（默认），退出时保存
-ros2 launch slam_robot_slam_3d custom_3d_navigation_simulation.launch.py
-
-# 从末端位姿继续建图
 ros2 launch slam_robot_slam_3d custom_3d_navigation_simulation.launch.py \
-  mode:=mapping load_snapshot:=true
-
-# 只定位：地图、关键帧和回环约束保持只读
-ros2 launch slam_robot_slam_3d custom_3d_navigation_simulation.launch.py \
-  mode:=localization load_snapshot:=true save_on_shutdown:=false
+  mode:=localization load_snapshot:=true save_on_shutdown:=false initialization:=global
 ```
 
-只定位模式要求仿真机器人从保存时的末端位姿恢复，随后使用只读全局点云作
-scan-to-map 匹配。它不支持在地图任意位置启动后的全局重定位；该能力不在当前
-收口范围，不能用“成功加载地图”冒充已经完成。
-
-快照当前为版本 5。版本 1/2 只保存一份关键帧点云，无法恢复当前注册/占据点云
-分工，因此明确拒绝并要求重新建图；项目目前没有需要维护的外部旧快照用户。版本 3
-另有原因：它以两种不兼容的字节布局发布过，旧文件在新布局下会把关键帧数当成占据
-投影契约读，并报出误导性的“契约无效”，因此版本号递增而不是复用；版本 4 没有
-当前要求的完整性校验，也明确拒绝。
-占据点云只持久化当前投影真正可用的地面自由射线和高度带内障碍点，高于障碍带
-或超出投影距离的点不会写入。v4 同时保存输入体素、障碍高度带、最大射线距离和
-平面运动模式；v5 保留这些投影契约并增加写后回读校验和与持久化保证。恢复时任一
-配置不一致都会明确失败，避免历史 8 m 数据在新配置下被静默当成 10 m 数据。
-
-恢复时会把全部历史关键帧的前端位姿刚体变换到地图系。关键帧存的是前端自身
-坐标系下的位姿，而恢复后新建的关键帧在地图系；不做这一步，跨越接缝的第一条
-位姿图边会把整个累积修正当成一次测量写进图里。刚体变换保持所有相对位姿不变，
-而位姿图的边正是由相对位姿构造的。整条链路由
-`snapshot_resume_regression` 端到端验收（见下文回归章节）；`localization`
-恢复另由固定包 v5 回归覆盖，当前 `11/11` 判据通过。
+只读模式可选择末端恢复（`resume`，默认）、人工初值（`manual`）或全局搜索（`global`）。
+具体见[保存与恢复](../../docs/3d-workflows.md#自研快照保存与恢复)、
+[快照重定位](../../docs/3d-workflows.md#快照重定位)和[验收记录](../../docs/acceptance.md#已有地图定位)。
 
 ### 在线自主探索
 

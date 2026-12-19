@@ -22,7 +22,8 @@ pgrep -af 'gz sim|rtabmap|slam_toolbox|ekf_filter_node|nav2'
 Gazebo 提供 `/clock`、传感器和机器人动力学；关闭其窗口就等于终止本轮仿真，而
 不是只隐藏三维视图。正式 launch 会在 Gazebo 退出时联动关闭其余节点。探索器若
 先检测到 Nav2 action server 失活，会显示红色 `EXPLORATION ABORTED` 并发布 ERROR
-诊断，不会把被拒绝的目标计入黑名单、发布 `complete=true` 或保存最终快照。
+诊断，不会把依赖失效当成候选不可达，也不会发布 `complete=true` 或触发完成保存。
+自研探索的退出保存仍可能写入部分地图，详见[保存与恢复](3d-workflows.md#自研快照保存与恢复)。
 
 旧版本若出现 RViz 仍开着、红色路径不断变化但机器人不动，应结束整个 launch 后
 重新启动，不要继续使用这次地图。诊断时检查：
@@ -93,10 +94,24 @@ RViz 配色问题。
 持续重影时，一般属于扫描周期与 `0.05 m` 地图分辨率的正常表现。偏移持续
 累积或直行后不能恢复时，应检查轮距标定、时间戳、TF 和实时率。
 
+## 自研 3D 快照加载失败或定位后不动
+
+先确认运行的是 `custom_3d_navigation_simulation.launch.py`，不是 AMCL 或 RTAB-Map。
+[快照重定位](3d-workflows.md#快照重定位)需要同世界的 v5 快照。启动日志的
+`Restored ... keyframes in localization mode from ...` 给出实际文件和模式。
+
+- **提示 `unsupported SLAM snapshot version`**：文件版本不兼容。请保留原件，
+  换用同一世界的 v5 快照，或重新建图。若提示校验和错误，先检查文件是否复制完整。
+- **地图上看不到小车，或小车不动**：按[定位状态说明](3d-workflows.md#快照重定位)
+  查看 `localization_state`。小车还没确定位置时，程序会暂停导航。如果长时间找不到
+  位置，先确认地图和仿真世界一致，再用 RViz 的 **2D Pose Estimate** 指定大致位置。
+- **担心覆盖旧地图**：查看已有地图时请用只读模式。要另外建图，启动前用
+  `snapshot_path` 指定新文件。它与 RTAB-Map 的数据库是两个不同的文件。
+
 ## RTAB-Map 是否会覆盖旧地图
 
-3D launch 默认 `reset_database:=true`，因此不写也会删除旧数据库并从新地图
-开始。只有显式传入下面参数才会复用：
+RTAB-Map 纯激光建图默认使用 `reset_database:=true`，会删除原数据库并重新建图。
+如果想保留并继续使用原数据库，启动时请明确指定：
 
 ```bash
 reset_database:=false

@@ -59,7 +59,8 @@ IMU 或控制消息共用执行器。Fast DDS 下大消息 bridge 以及消费�
 ```text
 2D 官方链路
   /scan + /odom + TF -> SLAM Toolbox -> /map + map -> odom
-  saved map + /scan + TF -> Map Server + AMCL + Nav2
+  YAML/PGM（SLAM Toolbox 或自研 2D）→ Map Server → /map
+  /map + /scan + TF → AMCL（已知初值 / 手动 / 全局搜索）→ map -> odom → Nav2
 
 2D 自研链路
   /scan + /odom + TF -> 相关扫描匹配 + 关键帧局部子图
@@ -84,7 +85,11 @@ RGB-D RTAB-Map 成熟链路
     -> Scan Context + GICP 回环 + 后台 SE(2) 位姿图
     -> /custom_slam_3d/map_cloud + /map + map -> odom
     -> Nav2 全局静态层
-  /lidar_3d/points -> Nav2 局部体素障碍层
+  /lidar_3d/points -> Nav2 全局障碍层 + 局部体素层 + 碰撞监视器
+  只读定位：快照 + 末端位姿 / 手动初值 / 全局检索 -> GICP 多帧确认
+    -> 跟踪时发布 map -> odom
+  只读导航：Nav2 Collision Monitor -> /custom_slam_3d/navigation_cmd_vel
+    -> localization_velocity_gate（定位诊断 + 单调时钟看门狗）-> /cmd_vel
 
 在线自主探索
   /map 或 /rtabmap/map -> frontier 聚类 + ComputePathToPose

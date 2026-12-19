@@ -6,7 +6,7 @@
 
 ## 验收原则
 
-- 验收输入、评分与真值独立于待测估计链路；真值仅用于离线评分。
+- 验收评分与待测估计链路隔离；真值可用于测试控制与评分，不得注入定位器。
 - 同一条 `map -> odom` 同时只能有一个发布者。
 - “能启动”不是验收：需要检查话题、TF、运行期事件、地图契约和结果退出码。
 - 可重复的活动验收使用版本库内 JSON 摘要；历史临时日志会明确标注不可复核。
@@ -43,6 +43,68 @@ GICP 复核、后台 SE(2) 图优化和地图重建均完成，而不阻塞 10 H
 完整固定包验收确认：输入、真值与静态 TF 可独立重放；回环、地图、路径均由当前
 代码重新生成；验收同时检查回环提交、地图重建、误差、前端间隔与严重日志。
 详情见[历史档案](archive/performance-chronicle.md#自研-3d-闭环完整固定包验收)。
+
+## 已有地图定位
+
+这组测试要回答的是：**不给机器人起点坐标，它能在已有地图上找到自己吗？**
+[逐次结果](results/2026-12-19-relocalization.json)记录了 2026-12-19 的起点、地图摘要和误差。
+
+建图时小车从世界原点出发，航向为零。测试时只把起点传给 Gazebo，不传给定位器。
+评分时直接比较估计位置和仿真真值，**不按第一帧重新对齐**，否则起点偏差会被抵消。
+
+每轮限时 60 秒，按实际时间计。估计与真值的时间差不能超过 35 ms。最后 3 秒内
+至少要有 4 个样本，覆盖至少 2 秒，相邻样本间隔小于 0.8 秒。每个样本的位置误差
+不得超过 0.20 m，航向误差不得超过 5°。3D 测试还会在扫描时刻检查 Nav2 使用的
+`map → base_footprint` 变换和激光定位结果，并比较测试前后快照的 SHA-256。
+
+| 场景 | 结果 | 观察 |
+| --- | --- | --- |
+| 2D AMCL，slam_world，17731 | 3/3 | 全局初始化后原地旋转 14 s；末段最大 0.041 m / 1.13°（向上取整） |
+| 3D 手动，structured_loop_3d | 1/1 | 先指定一个地图外的位置，确认系统报告 `lost`，再给出大致位置。恢复后误差在 0.0031 m / 0.025° 以内 |
+| 3D 自动，开发用种子 17733、18001 | 18/18 | 每个世界 6 次，包含之前超时的走廊起点 |
+| 3D 自动，独立验证种子 18222 | 9/9 | 每个世界 3 次。从测试程序启动到确认位置用了 3.65–5.66 s，末段最大误差为 0.0057 m / 0.046° |
+| 3D 搬移，slam_world，18000 | 1/1 | 在 Nav2 控制小车原地旋转时，将它搬走 8.11 m。搬移后 0.53 s 确认定位丢失，1.10 s 后重新定位 |
+
+搬移后第 0.35 秒到取消旋转指令之间，`/cmd_vel` 收到 7 条零速命令。
+这证明导航输出已被阻断，不能据此推算实际刹车距离。另有独立测试检查小车在启动、
+跟踪、丢失定位和恢复后的速度输出，以及仿真时钟冻结、定位消息中断时能否停车。
+
+为检查原来的恢复方式是否仍可用，测试还加载了一份以前保存的 v5 快照，从录制数据的
+第 240 秒继续回放 30 秒。296 次匹配全部成功，关键帧保持 393 个，已知栅格保持
+79,367 个。这次抽测不能替代下面的完整回放测试。
+
+**开发时遇到的问题：**
+
+- 2D AMCL 使用似然场模型时，曾把车头方向认反，误差接近 180°。仅增加粒子数没有
+  解决问题，改用 `beam` 后同组起点通过。复测时还有一次地图服务器卡在配置阶段，
+  AMCL 未激活导致超时。脚本现在会检查激活状态，但这不能消除启动故障。
+- 自研 3D 在两批开发测试中各有一个走廊起点超时。改用[分组评分](3d-workflows.md#自动定位怎样区分相似的位置)
+  后，这两个起点都通过了。单元测试还验证了遇到两个完全相同的房间时，系统会拒绝
+  做出选择。不过，实际搜索只会比较有限个候选位置，仍可能漏掉相似位置而误判。
+  这些结果不能用来估算任意地图上的成功率。
+
+复测在已加载工作区的仓库根目录运行，使用独立且空闲的 ROS 域和新的输出目录。
+先准备各世界的 v5 快照：structured_loop_3d 按[固定包恢复回归](3d-workflows.md#固定包恢复回归)
+使用前 240 s 建图；另两张分别用 `frontier_exploration_regression.launch.py` 指定同名
+`world_profile`、对应 `world` 和独立 `snapshot_path`，不启用随机出生。
+下例约定将文件按世界名保存在 `$SNAPS` 中，例如 `slam_world.snapshot`。
+该目录为本地生成物，不随 Git 分发。定位测试会在新目录写入日志和 results.json。
+
+```bash
+export ROS_DOMAIN_ID=105
+SNAPS="$PWD/snapshot_localization_reports/relocalization"
+REPORT=$(mktemp -d)
+python3 tools/localization_regression.py --output "$REPORT/amcl"
+python3 tools/localization_gate_probe.py
+python3 tools/localization_regression.py --mode manual --runs 1 --world structured_loop_3d \
+  --snapshot "$SNAPS/structured_loop_3d.snapshot" --hint 17.5 -0.15 0.50 --output "$REPORT/manual"
+python3 tools/localization_regression.py --mode global --kidnap --runs 1 --seed 18000 \
+  --snapshot "$SNAPS/slam_world.snapshot" --output "$REPORT/kidnap"
+for world in slam_world structured_loop_3d large_warehouse; do
+  python3 tools/localization_regression.py --mode global --world "$world" --runs 3 \
+    --snapshot "$SNAPS/$world.snapshot" --seed 18222 --output "$REPORT/$world"
+done
+```
 
 ## 快照恢复与只读 localization
 
@@ -167,7 +229,7 @@ RGB-D 基础验收不评价视觉 SLAM 精度，只证明 RGB-D 链路收到的�
 
 ## RTAB-Map RGB-D 在线基线
 
-两次短程活动冒烟使用官方 `rtabmap_sync/rgbd_sync`、外部轮速 + IMU `/odom` 和
+两次短程仿真测试都使用官方 `rtabmap_sync/rgbd_sync`、外部轮速 + IMU `/odom` 和
 `rtabmap_slam/rtabmap`。同步后的 `/rtabmap/rgbd_image` 在 60 帧窗口稳定为
 `30.298 Hz`；机器人执行直行、旋转和再次直行后，RTAB-Map 到达节点 `78`，数据库
 为 `7,835,648 bytes`。`map -> odom` 可查询，且深度生成的 `/rtabmap/map` 通过

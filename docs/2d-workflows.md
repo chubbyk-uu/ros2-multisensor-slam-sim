@@ -83,20 +83,50 @@ ros2 launch slam_robot_bringup mapping_simulation.launch.py \
 ros2 launch slam_robot_bringup navigation_simulation.launch.py
 ```
 
-还没有自己建过图时，可以先用演示地图跑通链路：
+还没建过图？可以直接使用仓库里的演示地图：
 
 ```bash
 ros2 launch slam_robot_bringup navigation_simulation.launch.py \
   map:="${SLAM_WS}/maps/reference/slam_map.yaml"
 ```
 
-机器人默认从建图原点出生，AMCL 使用 `(0, 0, 0)` 初始化。在 RViz 点击
-`Nav2 Goal` 并拖出朝向即可导航。出生点改变时使用 `2D Pose Estimate`，或：
+机器人默认从地图原点出发。等 RViz 中的激光点和墙体对齐后，点击 **Nav2 Goal**，
+在目标位置按下鼠标，沿希望小车到达时面朝的方向拖动。
+
+**小车不在地图原点，但你知道它在哪。** 在 RViz 中点击 **2D Pose Estimate**，
+在地图上标出小车的当前位置和朝向。也可以在启动时告诉 AMCL：
 
 ```bash
 ros2 launch slam_robot_bringup navigation_simulation.launch.py \
   initial_pose_x:=1.0 initial_pose_y:=-0.5 initial_pose_yaw:=1.57
 ```
+
+这里的 `initial_pose_*` 只告诉 AMCL 从哪里开始定位，不会移动 Gazebo 里的小车。
+要改变小车在仿真中的起点，用 `spawn_x`、`spawn_y` 和 `spawn_yaw`。
+
+**不知道小车在哪。** 可以让 AMCL 在整张地图上搜索。下面的例子只把起点告诉
+Gazebo，不告诉 AMCL。请在仓库根目录运行，每个终端都要先加载工作区环境。
+
+```bash
+ros2 launch slam_robot_bringup navigation_simulation.launch.py \
+  map:="$PWD/maps/reference/slam_map.yaml" set_initial_pose:=false \
+  spawn_x:=2.925 spawn_y:=-1.125 spawn_yaw:=0.24
+```
+
+等地图出现在 RViz 中且 AMCL 激活后，在第二个终端运行：
+
+```bash
+ros2 service call /reinitialize_global_localization std_srvs/srv/Empty '{}'
+```
+
+服务返回成功只表示 AMCL 已把候选位置（粒子）分散到整张地图上。
+确认小车周围有足够空间后，用[键盘遥控](#键盘驾驶)让它原地缓慢旋转。
+等粒子聚集到一处、激光点与墙体重合后，**先退出键盘遥控，再发送导航目标**。
+
+为什么要旋转？从不同朝向观察周围的墙和障碍物，有助于排除看起来相似的位置。
+`set_initial_pose:=false` 时，AMCL 默认最多使用 15,000 个粒子
+（`global_particles`），用 `beam` 模型比较 60 束激光的实测距离和地图预测距离。
+已知起点时仍用原来的配置。测试结果见[已有地图定位](acceptance.md#已有地图定位)。
 
 无界面运行：
 
